@@ -1,0 +1,39 @@
+[package]
+name = "niwa"
+version = "0.1.0"
+edition = "2024"
+description = "Organizador personal con un bonsái 3D que crece con el año, hecho en Rust con GPUI."
+license = "MIT"
+publish = false
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
+miniz_oxide = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-segmentation = "1"
+libc = "0.2"
+objc2 = "0.6"
+objc2-foundation = "0.3.2"
+objc2-core-foundation = "0.3.2"
+objc2-core-video = { version = "0.3.2", features = ["objc2", "objc2-metal"] }
+objc2-metal = "0.3.2"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+codegen-units = 16
+
+# La que se entrega: más lenta de compilar, más pequeña y rápida.
+[profile.final]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[dev-dependencies]
+gpui = { version = "0.3.0", features = ["test-support"] }
