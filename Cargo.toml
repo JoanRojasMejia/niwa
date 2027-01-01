@@ -2,7 +2,7 @@
 name = "niwa"
 version = "0.1.0"
 edition = "2024"
-description = "Organizador personal con un bonsái 3D que crece con el año, hecho en Rust con GPUI."
+description = "Personal organizer with a 3D bonsai that grows through the year, built in Rust with GPUI."
 license = "MIT"
 publish = false
 
@@ -32,7 +32,7 @@ opt-level = 2
 opt-level = 3
 codegen-units = 16
 
-# La que se entrega: más lenta de compilar, más pequeña y rápida.
+# The one that ships: slower to build, smaller and faster.
 [profile.final]
 inherits = "release"
 lto = "thin"

@@ -1,145 +1,145 @@
-//! Niwa, un organizador personal hecho en Rust con GPUI.
+//! Niwa, a personal organizer built in Rust with GPUI.
 mod bonsai;
-mod campo;
-mod datos;
-mod fechas;
-mod nucleo;
-mod piezas;
-mod tablero;
-mod texto;
-mod vistas;
+mod text_field;
+mod data;
+mod dates;
+mod backend;
+mod widgets;
+mod dashboard;
+mod format;
+mod views;
 
-use bonsai::motor::Momento;
-use datos::Origen;
-use nucleo::config::{self, Config};
+use bonsai::renderer::Moment;
+use data::DataSource;
+use backend::config::{self, Config};
 use gpui::{prelude::*, *};
 use std::{path::PathBuf, rc::Rc, time::Instant};
-use tablero::{Opciones, Seccion, Tablero};
+use dashboard::{Options, Section, Dashboard};
 
-pub const LETRA: &str = ".AppleSystemUIFontRounded";
-actions!(niwa, [Cerrar, CerrarVentana, Minimizar]);
+pub const FONT: &str = ".AppleSystemUIFontRounded";
+actions!(niwa, [Quit, CloseWindow, Minimize]);
 
-const AYUDA: &str = "Niwa
-  --ejemplo             usa datos inventados
-  --config <archivo>    otra configuración (la de siempre está en ~/Library/Application Support/Niwa/config.json)
-  --datos               escribe los datos en JSON y se cierra
-  --hora <momento>      alba, dia, tarde o noche
-  --anio <0 a 1>        cuánto ha crecido el bonsái
-  --seccion <nombre>    hoy, agenda, trabajo, universidad, salud, metas, paquetes, vision, dinero o inversiones
-  --bajar <puntos>      abre la sección desplazada hacia abajo
-  --medir               escribe cuánto tarda en abrir y en dibujar, y se cierra";
+const HELP: &str = "Niwa
+  --sample              use made-up data
+  --config <file>       use another config file (default: ~/Library/Application Support/Niwa/config.json)
+  --data                print the data as JSON and quit
+  --time <moment>       dawn, day, dusk or night
+  --year <0 to 1>       how much the bonsai has grown
+  --section <name>      today, calendar, work, university, health, goals, packages, vision, money or investments
+  --scroll <points>     open the section scrolled down
+  --benchmark           print how long it takes to open and draw, then quit";
 
-struct Pedido { ejemplo: bool, config: Option<PathBuf>, datos: bool, opciones: Opciones, medir: bool }
-fn leer_pedido(a: impl Iterator<Item = String>) -> Result<Pedido, String> {
+struct Args { sample: bool, config: Option<PathBuf>, data: bool, options: Options, benchmark: bool }
+fn parse_args(a: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut a = a.peekable();
-    let mut p = Pedido { ejemplo: false, config: None, datos: false, opciones: Opciones::default(), medir: false };
-    let o = &mut p.opciones;
+    let mut p = Args { sample: false, config: None, data: false, options: Options::default(), benchmark: false };
+    let o = &mut p.options;
     while let Some(x) = a.next() {
-        let mut valor = || a.next().ok_or(format!("A {x} le falta un valor"));
+        let mut value = || a.next().ok_or(format!("{x} needs a value"));
         match x.as_str() {
-            "--ejemplo" => p.ejemplo = true,
-            "--medir" => p.medir = true,
-            "--datos" => p.datos = true,
-            "--config" => p.config = Some(valor()?.into()),
-            "--anio" => o.anio = Some(valor()?.parse::<f32>().ok().filter(|n| (0. ..=1.).contains(n)).ok_or("El año va de 0 a 1")?),
-            "--hora" => o.hora = Some(match valor()?.as_str() { "alba" => Momento::Alba, "dia" => Momento::Dia, "tarde" => Momento::Tarde, "noche" => Momento::Noche, _ => return Err("La hora es alba, dia, tarde o noche".into()) }),
-            "--seccion" => o.seccion = Some(Seccion::de(&valor()?).ok_or("No conozco esa sección")?),
-            "--bajar" => o.bajar = valor()?.parse::<f32>().ok().filter(|n| *n >= 0.).ok_or("Lo que se baja es un número")?,
-            "--ayuda" | "--help" | "-h" => return Err(AYUDA.into()),
-            x if x.starts_with("-psn") => {} // lo agrega el Finder al abrir la app
-            x => return Err(format!("No conozco {x}\n\n{AYUDA}")),
+            "--sample" => p.sample = true,
+            "--benchmark" => p.benchmark = true,
+            "--data" => p.data = true,
+            "--config" => p.config = Some(value()?.into()),
+            "--year" => o.year = Some(value()?.parse::<f32>().ok().filter(|n| (0. ..=1.).contains(n)).ok_or("The year goes from 0 to 1")?),
+            "--time" => o.time = Some(match value()?.as_str() { "dawn" => Moment::Dawn, "day" => Moment::Day, "dusk" => Moment::Dusk, "night" => Moment::Night, _ => return Err("The time is dawn, day, dusk or night".into()) }),
+            "--section" => o.section = Some(Section::from_id(&value()?).ok_or("Unknown section")?),
+            "--scroll" => o.scroll = value()?.parse::<f32>().ok().filter(|n| *n >= 0.).ok_or("The scroll distance is a number")?,
+            "--help" | "-h" => return Err(HELP.into()),
+            x if x.starts_with("-psn") => {} // added by Finder when it opens the app
+            x => return Err(format!("Unknown option {x}\n\n{HELP}")),
         }
     }
     Ok(p)
 }
 
-/// Las teclas y lo que hacen en toda la app, tenga o no algo elegido la ventana.
-pub fn acciones(cx: &mut App) {
-    cx.bind_keys(campo::teclas());
-    cx.bind_keys([KeyBinding::new("cmd-q", Cerrar, None), KeyBinding::new("cmd-w", CerrarVentana, None), KeyBinding::new("cmd-m", Minimizar, None)]);
-    cx.on_action(|_: &Cerrar, cx| cx.quit());
-    // la ventana está ocupada mientras atiende la tecla: se cierra justo después
-    let luego = |cx: &mut App, f: fn(&mut Window)| cx.defer(move |cx| if let Some(v) = cx.active_window() { let _ = v.update(cx, |_, w, _| f(w)); });
-    cx.on_action(move |_: &CerrarVentana, cx| luego(cx, Window::remove_window));
-    cx.on_action(move |_: &Minimizar, cx| luego(cx, |w| w.minimize_window()));
+/// The shortcuts and what they do anywhere in the app, whether or not the window has something focused.
+pub fn actions(cx: &mut App) {
+    cx.bind_keys(text_field::keys());
+    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-w", CloseWindow, None), KeyBinding::new("cmd-m", Minimize, None)]);
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    // the window is busy while it handles the key: close it right after
+    let later = |cx: &mut App, f: fn(&mut Window)| cx.defer(move |cx| if let Some(v) = cx.active_window() { let _ = v.update(cx, |_, w, _| f(w)); });
+    cx.on_action(move |_: &CloseWindow, cx| later(cx, Window::remove_window));
+    cx.on_action(move |_: &Minimize, cx| later(cx, |w| w.minimize_window()));
 }
 
 fn main() {
     let t0 = Instant::now();
-    let salir = |e: String| -> ! { eprintln!("{e}"); std::process::exit(2) };
-    let p = leer_pedido(std::env::args().skip(1)).unwrap_or_else(|e| salir(e));
-    // sin configuración se ve el ejemplo
-    let config = if p.ejemplo { None } else { Config::leer(&p.config.clone().unwrap_or_else(config::lugar)).unwrap_or_else(|e| salir(e)) };
-    if p.config.is_some() && config.is_none() { salir("No encontré esa configuración".into()); }
-    let origen = config.map_or(Origen::Ejemplo, Origen::propio);
-    if p.datos { match origen.json() { Ok(v) => return println!("{v}"), Err(e) => salir(e) } }
-    origen.mantener();
-    let app = gpui_platform::application().with_assets(piezas::Recursos).with_quit_mode(QuitMode::LastWindowClosed);
-    // con datos propios, cerrar la ventana deja la app en el Dock y los datos al día; tocar el ícono la vuelve a abrir
-    let app = if origen.es_ejemplo() { app } else { app.with_quit_mode(QuitMode::Explicit) };
-    let (medir_, opciones) = (p.medir, p.opciones);
-    let ventana = Rc::new(move |cx: &mut App| {
+    let fail = |e: String| -> ! { eprintln!("{e}"); std::process::exit(2) };
+    let p = parse_args(std::env::args().skip(1)).unwrap_or_else(|e| fail(e));
+    // without a config file, show the sample
+    let config = if p.sample { None } else { Config::read(&p.config.clone().unwrap_or_else(config::default_path)).unwrap_or_else(|e| fail(e)) };
+    if p.config.is_some() && config.is_none() { fail("Config file not found".into()); }
+    let source = config.map_or(DataSource::Sample, DataSource::own);
+    if p.data { match source.json() { Ok(v) => return println!("{v}"), Err(e) => fail(e) } }
+    source.keep_fresh();
+    let app = gpui_platform::application().with_assets(widgets::Assets).with_quit_mode(QuitMode::LastWindowClosed);
+    // with your own data, closing the window leaves the app in the Dock and the data up to date; clicking the icon opens it again
+    let app = if source.is_sample() { app } else { app.with_quit_mode(QuitMode::Explicit) };
+    let (measuring, options) = (p.benchmark, p.options);
+    let window = Rc::new(move |cx: &mut App| {
         let op = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1360.), px(880.)), cx))),
             window_min_size: Some(size(px(980.), px(600.))),
             titlebar: Some(TitlebarOptions { title: Some("Niwa".into()), appears_transparent: true, traffic_light_position: Some(point(px(28.), px(28.))) }),
             ..Default::default()
         };
-        let (origen, opciones) = (origen.clone(), opciones.clone());
+        let (source, options) = (source.clone(), options.clone());
         cx.open_window(op, move |w, cx| {
-            let t = cx.new(|cx| Tablero::nuevo(origen, opciones, w, cx));
-            if medir_ { medir(t0, &t, w, cx); }
+            let t = cx.new(|cx| Dashboard::new(source, options, w, cx));
+            if measuring { benchmark(t0, &t, w, cx); }
             t
         }).detach_and_log_err(cx);
         cx.activate(true);
     });
-    let otra = ventana.clone();
-    app.on_reopen(move |cx| if cx.windows().is_empty() { otra(cx) });
+    let other = window.clone();
+    app.on_reopen(move |cx| if cx.windows().is_empty() { other(cx) });
     app.run(move |cx: &mut App| {
-        acciones(cx);
-        cx.set_menus(vec![Menu::new("Niwa").items([MenuItem::action("Cerrar Niwa", Cerrar)]), Menu::new("Ventana").items([MenuItem::action("Minimizar", Minimizar), MenuItem::action("Cerrar ventana", CerrarVentana)])]);
-        ventana(cx);
+        actions(cx);
+        cx.set_menus(vec![Menu::new("Niwa").items([MenuItem::action("Cerrar Niwa", Quit)]), Menu::new("Ventana").items([MenuItem::action("Minimizar", Minimize), MenuItem::action("Cerrar ventana", CloseWindow)])]);
+        window(cx);
     });
 }
 
-/// Mide la apertura, los cuadros del bonsái en 5 segundos y cada cambio de sección; luego cierra.
-fn medir(t0: Instant, t: &Entity<Tablero>, w: &mut Window, cx: &mut App) {
-    w.on_next_frame(move |_, _| println!("ventana: {} ms", t0.elapsed().as_millis()));
+/// Measures startup, the bonsai's frames over 5 seconds and each section change; then quits.
+fn benchmark(t0: Instant, t: &Entity<Dashboard>, w: &mut Window, cx: &mut App) {
+    w.on_next_frame(move |_, _| println!("window: {} ms", t0.elapsed().as_millis()));
     let t = t.clone();
     w.spawn(cx, async move |cx| {
-        let reloj = cx.background_executor().clone();
-        let espera = |ms| reloj.timer(std::time::Duration::from_millis(ms));
-        for (que, listo) in [("bonsái", (|t, cx| t.bonsai.read(cx).listo()) as fn(&Tablero, &App) -> bool), ("datos", |t, _| t.hay)] {
-            while !t.read_with(cx, listo) && t0.elapsed().as_secs() < 10 { espera(4).await; }
-            println!("{que} en pantalla: {} ms", t0.elapsed().as_millis());
+        let executor = cx.background_executor().clone();
+        let wait = |ms| executor.timer(std::time::Duration::from_millis(ms));
+        for (what, ready) in [("bonsai", (|t, cx| t.bonsai.read(cx).ready()) as fn(&Dashboard, &App) -> bool), ("data", |t, _| t.ready)] {
+            while !t.read_with(cx, ready) && t0.elapsed().as_secs() < 10 { wait(4).await; }
+            println!("{what} on screen: {} ms", t0.elapsed().as_millis());
         }
-        let foto = |cx: &mut AsyncWindowContext| t.read_with(cx, |t, cx| { let b = t.bonsai.read(cx); (b.cuadros, b.tardo) });
-        let (a, i) = (foto(cx), Instant::now());
-        espera(5000).await;
-        let b = foto(cx);
+        let sample = |cx: &mut AsyncWindowContext| t.read_with(cx, |t, cx| { let b = t.bonsai.read(cx); (b.frames, b.took) });
+        let (a, i) = (sample(cx), Instant::now());
+        wait(5000).await;
+        let b = sample(cx);
         let n = b.0 - a.0;
-        println!("bonsái: {:.1} cuadros por segundo, {:.2} ms cada uno", n as f64 / i.elapsed().as_secs_f64(), (b.1 - a.1).as_secs_f64() * 1e3 / n.max(1) as f64);
-        for (s, n, _) in Seccion::TODAS {
+        println!("bonsai: {:.1} frames per second, {:.2} ms each", n as f64 / i.elapsed().as_secs_f64(), (b.1 - a.1).as_secs_f64() * 1e3 / n.max(1) as f64);
+        for (s, n, _) in Section::ALL {
             let i = Instant::now();
-            let _ = t.update_in(cx, |t, w, cx| t.ir(s, w, cx));
+            let _ = t.update_in(cx, |t, w, cx| t.go(s, w, cx));
             let _ = cx.update(|w, cx| { let _ = w.draw(cx); });
             println!("{n}: {:.2} ms", i.elapsed().as_secs_f64() * 1e3);
-            espera(60).await;
+            wait(60).await;
         }
         let _ = cx.update(|_, cx| cx.quit());
     }).detach();
 }
 
 #[cfg(test)]
-mod pruebas {
+mod tests {
     use super::*;
-    use core::prelude::v1::test; // `gpui::*` trae otro `test`
-    fn de(s: &str) -> Result<Pedido, String> { leer_pedido(s.split_whitespace().map(String::from)) }
+    use core::prelude::v1::test; // `gpui::*` brings in another `test`
+    fn parse(s: &str) -> Result<Args, String> { parse_args(s.split_whitespace().map(String::from)) }
     #[test]
-    fn las_opciones_se_entienden_o_explican_que_falta() {
-        let p = de("--ejemplo --hora noche --anio 0.5 --seccion salud").unwrap();
-        assert_eq!((p.ejemplo, p.opciones.hora, p.opciones.anio, p.opciones.seccion, p.medir), (true, Some(Momento::Noche), Some(0.5), Some(Seccion::Salud), false));
-        assert_eq!((de("").unwrap().ejemplo, de("--config /a/b.json --datos").unwrap().config), (false, Some("/a/b.json".into())));
-        for malo in ["--anio 2", "--hora ayer", "--seccion nada", "--config", "--otra"] { assert!(de(malo).is_err(), "{malo}"); }
+    fn options_parse_or_explain_what_is_missing() {
+        let p = parse("--sample --time night --year 0.5 --section health").unwrap();
+        assert_eq!((p.sample, p.options.time, p.options.year, p.options.section, p.benchmark), (true, Some(Moment::Night), Some(0.5), Some(Section::Health), false));
+        assert_eq!((parse("").unwrap().sample, parse("--config /a/b.json --data").unwrap().config), (false, Some("/a/b.json".into())));
+        for bad in ["--year 2", "--time yesterday", "--section nope", "--config", "--other"] { assert!(parse(bad).is_err(), "{bad}"); }
     }
 }

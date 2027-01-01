@@ -1,4 +1,4 @@
-pub mod malla;
-pub mod mat;
-pub mod motor;
-pub mod vista;
+pub mod mesh;
+pub mod math;
+pub mod renderer;
+pub mod view;
