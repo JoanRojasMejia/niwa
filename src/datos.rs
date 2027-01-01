@@ -1,14 +1,15 @@
-//! Lo que muestra el tablero. Llega de un servicio que corre solo en este Mac o, si no está, de un ejemplo inventado.
-use crate::fechas::{self, Dia};
+//! Lo que muestra el tablero y los cambios que se le pueden hacer.
+use crate::{fechas::{self, Dia}, nucleo::{Nucleo, config::Config, preparar}};
+use base64::{Engine, prelude::BASE64_STANDARD};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
-use std::{collections::BTreeMap, io::{Read, Write}, net::{SocketAddr, TcpStream}, time::Duration};
+use serde_json::{Map, Value, json};
+use std::{collections::BTreeMap, io::{Read, Write}, net::{SocketAddr, TcpStream}, path::PathBuf, sync::Arc, time::Duration};
 
 macro_rules! forma { ($($(#[$m:meta])* $n:ident { $($(#[$c:meta])* $f:ident: $t:ty),* $(,)? })*) => { $(#[derive(Clone, Debug, Default, Deserialize)] #[serde(default)] $(#[$m])* pub struct $n { $($(#[$c])* pub $f: $t),* })* } }
 
 forma! {
     Datos { hoy: String, nombre: String, meses: Vec<Mes>, compras: Vec<Compra>, cuotas: Vec<Cuota>, fondos: Vec<Fondo>, #[serde(rename = "meDeben")] me_deben: Vec<Deuda>,
-        agenda: Vec<Evento>, tareas: Vec<Tarea>, jira: Jira, uni: Option<Uni>, calendario: Calendario, metas: Vec<Meta>, vision: Vec<Foto>, paquetes: Vec<Paquete>, salud: Salud,
+        agenda: Vec<Evento>, tareas: Vec<Tarea>, jira: Jira, uni: Option<Uni>, calendario: Calendario, metas: Vec<Meta>, habitos: Habitos, fuentes: BTreeMap<String, Fuente>, vision: Vec<Foto>, paquetes: Vec<Paquete>, salud: Salud,
         posiciones: Vec<Posicion>, total: f64, serie: Vec<(String, f64)>, trm: Option<f64>, errores: Vec<String> }
     Mes { key: String, ingresos: f64, gastos: f64, secciones: Map<String, Value> }
     /// f: fecha, m: mes, c: comercio, k: categoría, v: valor, b: banco.
@@ -20,13 +21,15 @@ forma! {
     Calendario { eventos: Vec<Evento> }
     Jira { sitio: String, abiertas: Vec<Hu>, hechas: Vec<Hu> }
     Hu { clave: String, titulo: String, estado: String, mov: String }
-    Uni { carrera: String, periodo: String, requeridos: i64, notas: Vec<Nota>, historial: Vec<Historia>, siguiente: String, clases: Vec<Clase>, inicio: Option<String>, fin: Option<String> }
+    Uni { carrera: String, periodo: String, requeridos: i64, notas: Vec<Nota>, historial: Vec<Historia>, siguiente: String, clases: Vec<Clase>, inicio: Option<String>, fin: Option<String>, enlaces: BTreeMap<String, String> }
     Nota { codigo: String, materia: String, creditos: i64, m1: Option<f64>, m2: Option<f64>, m3: Option<f64> }
     Historia { codigo: String, creditos: i64, periodo: String, nota: f64 }
     Clase { nombre: String, corto: Option<String>, creditos: i64, aula: Option<String>, franjas: Vec<(usize, i64, i64)> }
     Foto { id: String, texto: Option<String>, foto: bool }
     Paquete { texto: String, tienda: String, pedido: String, estado: usize, llega: Option<String>, mov: Option<String> }
-    Salud { hevy: bool, reloj: bool, anio: usize, mes: usize, semana: usize, racha: usize, entrenados: Vec<String>, semanas: Vec<Semana>, lista: Vec<Entreno>, ejercicios: Vec<Ejercicio>, ultimo: Option<Ultimo>, musculos: Vec<(String, f64)>, dias: BTreeMap<String, BTreeMap<String, Option<f64>>> }
+    Salud { hevy: bool, reloj: bool, anio: usize, mes: usize, semana: usize, racha: usize, entrenados: Vec<String>, semanas: Vec<Semana>, lista: Vec<Entreno>, ejercicios: Vec<Ejercicio>, ultimo: Option<Ultimo>, musculos: Vec<(String, f64)>, peso: Vec<(String, f64)>, dias: BTreeMap<String, BTreeMap<String, Option<f64>>> }
+    /// De dónde llega algo y si la última lectura salió bien.
+    Fuente { nombre: String, estado: String, error: Option<String>, leido: Option<f64> }
     Semana { lunes: String, dias: usize }
     Entreno { fecha: String, titulo: String, app: String, min: Option<f64>, series: Option<f64>, kg: Option<f64>, ejercicios: Option<f64>, km: Option<f64>, kcal: Option<f64> }
     Serie { kg: f64, reps: f64, fecha: String }
@@ -34,16 +37,26 @@ forma! {
     Ultimo { fecha: String, titulo: String, ejercicios: Vec<Levantado> }
     Levantado { nombre: String, kg: Option<f64>, reps: Option<f64>, seg: Option<f64>, m: Option<f64>, antes: Option<Serie0>, record: bool, desde: Option<String> }
     Serie0 { kg: Option<f64>, reps: Option<f64> }
-    Posicion { nombre: String, app: String, ticker: Option<String>, tipo: String, moneda: String, cantidad: Option<f64>, tasa: Option<f64>, costo: Option<f64>, precio: Option<f64>, nativo: Option<f64>, cop: Option<f64>, dia: Option<f64>, #[serde(rename = "diaPct")] dia_pct: Option<f64>, gana: Option<f64>, #[serde(rename = "costoCop")] costo_cop: Option<f64> }
+    Posicion { id: String, nombre: String, app: String, ticker: Option<String>, tipo: String, moneda: String, cantidad: Option<f64>, tasa: Option<f64>, costo: Option<f64>, precio: Option<f64>, nativo: Option<f64>, cop: Option<f64>, dia: Option<f64>, #[serde(rename = "diaPct")] dia_pct: Option<f64>, gana: Option<f64>, #[serde(rename = "costoCop")] costo_cop: Option<f64> }
 }
 
-// Estas dos también se guardan: lo que esta app no conoce se conserva tal cual.
+// Estas también se guardan: lo que esta app no conoce se conserva tal cual.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Tarea { pub id: String, pub texto: String, pub hecha: bool, pub fecha: Option<String>, pub area: String, #[serde(flatten)] pub resto: Map<String, Value> }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Meta { pub id: String, pub texto: String, pub area: String, pub avance: f64, pub fecha: Option<String>, #[serde(flatten)] pub resto: Map<String, Value> }
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Habito { pub id: String, pub nombre: String }
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Animo { pub animo: Option<f64>, pub sueno: Option<f64> }
+/// `marcas`: qué hábitos se hicieron cada día. `dias`: cómo se sintió y cuánto durmió.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Habitos { pub lista: Vec<Habito>, pub marcas: BTreeMap<String, Vec<String>>, pub dias: BTreeMap<String, Animo> }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tono { Amarillo, Rosa, Azul, Verde, Lila, Oscuro, Tarjeta }
@@ -53,7 +66,17 @@ pub enum Tono { Amarillo, Rosa, Azul, Verde, Lila, Oscuro, Tarjeta }
 pub struct Cita { pub fecha: Dia, pub hasta: Option<Dia>, pub titulo: String, pub corto: Option<String>, pub hora: String, pub lugar: Option<String>, pub valor: Option<f64>, pub tono: Tono, pub festivo: bool, pub orden: i64 }
 
 #[derive(Clone, Debug)]
-pub enum Cambio { Marcar(String), Nueva { id: String, texto: String, area: String, fecha: Option<String> }, Avance(String, f64) }
+pub enum Cambio {
+    Marcar(String), Nueva(Tarea), QuitarTarea(String),
+    Avance(String, f64), NuevaMeta(Meta), QuitarMeta(String),
+    NuevoHabito(Habito), QuitarHabito(String), MarcarHabito { id: String, dia: String }, Animo(f64), Sueno(f64),
+    Semestre(String, String),
+    /// La tasa va en porcentaje al año.
+    Inversion { id: String, cantidad: f64, costo: Option<f64>, tasa: Option<f64> },
+    Frase(String), Foto(PathBuf), QuitarVision(String),
+}
+/// Lo que hay que guardar después de un cambio: la ruta y su contenido.
+type Guardar = (&'static str, Value);
 
 pub fn tono_de(area: &str) -> Tono { match area { "Trabajo" => Tono::Azul, "Universidad" => Tono::Verde, "Salud" => Tono::Rosa, "Dinero" => Tono::Amarillo, "Moto" => Tono::Oscuro, _ => Tono::Lila } }
 
@@ -104,46 +127,119 @@ impl Datos {
     pub fn medida(&self, k: Dia, campo: &str) -> Option<f64> { self.salud.dias.get(&fechas::iso(k))?.get(campo).copied().flatten() }
     pub fn promedio(&self) -> Option<f64> { let h = &self.uni.as_ref()?.historial; promedio(h.iter().map(|x| (x.nota, x.creditos))) }
 
-    /// Aplica un cambio y dice qué lista hay que guardar.
-    pub fn aplicar(&mut self, c: &Cambio) -> &'static str {
+    /// Si un hábito se cumplió solo, por lo que dicen Hevy y el reloj. El número del nombre es la meta: `Caminar 8.000 pasos`.
+    pub fn solo(&self, h: &Habito, dia: &str) -> bool {
+        let n = h.nombre.to_lowercase();
+        let meta = n.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == ',')).find(|p| p.starts_with(|c: char| c.is_ascii_digit())).map(|p| {
+            let miles = p.split('.').skip(1).all(|x| x.len() == 3);
+            if miles { p.replace('.', "") } else { p.to_string() }.trim_end_matches(['.', ',']).replace(',', ".")
+        }).and_then(|p| p.parse::<f64>().ok());
+        let tiene = |v: &[&str]| v.iter().any(|x| n.contains(x));
+        let pasa = |campo: &str, falta: f64| self.salud.dias.get(dia).and_then(|d| *d.get(campo)?).is_some_and(|x| x >= meta.unwrap_or(falta));
+        let entreno = || self.salud.entrenados.iter().any(|d| d == dia);
+        if tiene(&["entren", "gimnasio", "gym", "pesas"]) { entreno() } else if tiene(&["mover", "ejercicio"]) { entreno() || pasa("ejercicio", 30.) } else if tiene(&["dormir"]) { pasa("sueno", 7.) } else if tiene(&["pasos"]) { pasa("pasos", 8000.) } else { false }
+    }
+    /// Aplica un cambio en pantalla y dice qué hay que guardar. Las fotos las prepara quien guarda.
+    pub fn aplicar(&mut self, c: &Cambio) -> Guardar {
+        let lista = |n, v: &dyn Fn() -> serde_json::Result<Value>| (n, v().unwrap_or_default());
+        let hoy = self.hoy.clone();
+        let h = &mut self.habitos;
         match c {
-            Cambio::Marcar(id) => { if let Some(t) = self.tareas.iter_mut().find(|t| t.id == *id) { t.hecha = !t.hecha; } "tareas" }
-            Cambio::Nueva { id, texto, area, fecha } => { self.tareas.push(Tarea { id: id.clone(), texto: texto.clone(), area: area.clone(), fecha: fecha.clone(), ..Default::default() }); "tareas" }
-            Cambio::Avance(id, n) => { if let Some(m) = self.metas.iter_mut().find(|m| m.id == *id) { m.avance = n.clamp(0., 100.); } "metas" }
+            Cambio::Marcar(id) => if let Some(t) = self.tareas.iter_mut().find(|t| t.id == *id) { t.hecha = !t.hecha; },
+            Cambio::Nueva(t) => self.tareas.push(t.clone()),
+            Cambio::QuitarTarea(id) => self.tareas.retain(|t| t.id != *id),
+            Cambio::Avance(id, n) => if let Some(m) = self.metas.iter_mut().find(|m| m.id == *id) { m.avance = n.clamp(0., 100.); },
+            Cambio::NuevaMeta(m) => self.metas.push(m.clone()),
+            Cambio::QuitarMeta(id) => self.metas.retain(|m| m.id != *id),
+            Cambio::NuevoHabito(x) => h.lista.push(x.clone()),
+            Cambio::QuitarHabito(id) => h.lista.retain(|x| x.id != *id),
+            Cambio::MarcarHabito { id, dia } => { let m = h.marcas.entry(dia.clone()).or_default(); match m.iter().position(|x| x == id) { Some(i) => { m.remove(i); } None => m.push(id.clone()) } }
+            Cambio::Animo(n) => h.dias.entry(hoy).or_default().animo = Some(*n),
+            Cambio::Sueno(n) => h.dias.entry(hoy).or_default().sueno = Some(*n),
+            Cambio::Semestre(a, b) => { if let Some(u) = &mut self.uni { (u.inicio, u.fin) = (Some(a.clone()), Some(b.clone())); } return ("/api/semestre", json!({ "inicio": a, "fin": b })); }
+            Cambio::Inversion { id, cantidad, costo, tasa } => {
+                let trm = self.trm.unwrap_or(0.);
+                if let Some(p) = self.posiciones.iter_mut().find(|p| p.id == *id) { p.poner(*cantidad, *costo, *tasa, trm); }
+                self.total = self.posiciones.iter().filter_map(|p| p.cop).sum();
+                let mut o = json!({ "id": id, "cantidad": cantidad });
+                for (k, v) in [("costo", costo), ("tasa", tasa)] { if let Some(v) = v { o[k] = (*v).into(); } }
+                return ("/api/inversion", o);
+            }
+            Cambio::Frase(t) => { self.vision.push(Foto { id: format!("nueva{}", self.vision.len()), texto: Some(t.clone()), foto: false }); return ("/api/vision", json!({ "texto": t })); }
+            Cambio::Foto(_) => return ("/api/vision", Value::Null),
+            Cambio::QuitarVision(id) => { self.vision.retain(|v| v.id != *id); return ("/api/vision", json!({ "quitar": id })); }
         }
+        match c {
+            Cambio::Marcar(_) | Cambio::Nueva(_) | Cambio::QuitarTarea(_) => lista("/api/guardar/tareas", &|| serde_json::to_value(&self.tareas)),
+            Cambio::Avance(..) | Cambio::NuevaMeta(_) | Cambio::QuitarMeta(_) => lista("/api/guardar/metas", &|| serde_json::to_value(&self.metas)),
+            _ => lista("/api/guardar/habitos", &|| serde_json::to_value(&self.habitos)),
+        }
+    }
+}
+impl Posicion {
+    /// Del fondo se escribe el saldo en pesos; de lo demás, la cantidad.
+    fn poner(&mut self, n: f64, costo: Option<f64>, tasa: Option<f64>, trm: f64) {
+        let fx = if self.moneda == "USD" { trm } else { 1. };
+        if let Some(t) = tasa { self.tasa = Some(t / 100.); }
+        self.costo = costo.filter(|c| *c > 0.).or(self.costo);
+        let v = if self.tipo == "fondo" { self.cantidad = self.precio.filter(|p| *p > 0.).map(|p| n / p); n } else { self.cantidad = Some(n); n * if self.ticker.is_some() { self.precio.unwrap_or(0.) } else { 1. } };
+        (self.nativo, self.cop) = (Some(v), Some(v * fx));
+        self.gana = self.costo.filter(|c| *c > 0.).map(|c| v - c);
+        self.costo_cop = self.costo.map(|c| c * fx);
     }
 }
 pub fn promedio(v: impl Iterator<Item = (f64, i64)>) -> Option<f64> { let (s, c) = v.fold((0., 0.), |(s, c), (n, k)| (s + n * k as f64, c + k as f64)); (c > 0.).then(|| s / c) }
 
-/// De dónde salen los datos.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Origen { Servicio(u16), Ejemplo }
+/// De dónde salen los datos: de esta misma app o de un ejemplo inventado.
+#[derive(Clone)]
+pub enum Origen { Propio(Arc<Nucleo>), Ejemplo }
 
 impl Origen {
-    pub fn leer(self) -> Result<Datos, String> {
+    pub fn propio(c: Config) -> Self { Self::Propio(Nucleo::nuevo(c)) }
+    pub fn es_ejemplo(&self) -> bool { matches!(self, Self::Ejemplo) }
+    /// Mientras la otra app que usa estos datos esté abierta, se le piden a ella: así solo una los escribe.
+    fn vecina(n: &Nucleo) -> Option<u16> { n.config.puerto.filter(|p| TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], *p)), Duration::from_millis(250)).is_ok()) }
+    fn pedir(&self, rapido: bool) -> Result<Vec<u8>, String> {
         match self {
-            Self::Ejemplo => serde_json::from_str(include_str!("../recursos/ejemplo.json")).map_err(|e| format!("ejemplo: {e}")),
-            Self::Servicio(p) => serde_json::from_slice(&pedir(p, "GET", "/api/datos", None)?).map_err(|e| format!("No entendí los datos: {e}")),
+            Self::Ejemplo => Ok(include_bytes!("../recursos/ejemplo.json").into()),
+            Self::Propio(n) => if let (false, Some(p)) = (rapido, Self::vecina(n)) { pedir(p, "GET", "/api/datos", None) } else { let v = if rapido { n.rapido() } else { n.todo() }?; serde_json::to_vec(&v).map_err(|e| e.to_string()) },
         }
     }
-    /// Si se está viendo el ejemplo y el servicio ya responde en ese puerto, pasa a sus datos.
-    pub fn buscar(self, puerto: Option<u16>) -> Self {
-        match (self, puerto) { (Self::Ejemplo, Some(p)) if TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], p)), Duration::from_millis(250)).is_ok() => Self::Servicio(p), _ => self }
-    }
-    /// Lee de nuevo antes de guardar, para no pisar lo que haya cambiado en otro aparato.
-    pub fn guardar(self, c: &Cambio) -> Result<Datos, String> {
-        let mut d = self.leer()?;
-        let lista = d.aplicar(c);
-        if let Self::Servicio(p) = self {
-            let b = if lista == "tareas" { serde_json::to_vec(&d.tareas) } else { serde_json::to_vec(&d.metas) }.map_err(|e| e.to_string())?;
-            pedir(p, "POST", &format!("/api/guardar/{lista}"), Some(&b))?;
+    pub fn json(&self) -> Result<String, String> { String::from_utf8(self.pedir(false)?).map_err(|e| e.to_string()) }
+    pub fn leer(&self) -> Result<Datos, String> { entender(&self.pedir(false)?) }
+    /// Lo que ya está guardado, sin esperar a internet.
+    pub fn rapido(&self) -> Result<Datos, String> { entender(&self.pedir(true)?) }
+    /// Lee de nuevo antes de guardar, para no pisar lo que haya cambiado en otro aparato, y devuelve cómo quedó todo.
+    pub fn guardar(&self, c: &Cambio) -> Result<Datos, String> {
+        let Self::Propio(n) = self else { let mut d = self.leer()?; d.aplicar(c); return Ok(d) };
+        let foto = if let Cambio::Foto(f) = c { Some(preparar(f)?) } else { None };
+        if let Some(p) = Self::vecina(n) {
+            let (ruta, mut b) = self.leer()?.aplicar(c);
+            if let Some(f) = foto { b = json!({ "foto": BASE64_STANDARD.encode(f) }); }
+            pedir(p, "POST", ruta, Some(&serde_json::to_vec(&b).map_err(|e| e.to_string())?))?;
+            return self.leer();
         }
-        Ok(d)
+        n.en_fila(|| {
+            let (ruta, b) = self.rapido()?.aplicar(c);
+            match c { Cambio::Frase(t) => n.agregar_vision(t, None), Cambio::Foto(_) => n.agregar_vision("", foto.as_deref()), Cambio::QuitarVision(id) => n.quitar_vision(id), _ => n.cambiar(ruta, &b) }
+        })?;
+        let yo = n.clone();
+        std::thread::spawn(move || yo.sincronizar());
+        self.rapido()
     }
-    pub fn foto(self, id: &str) -> Option<Vec<u8>> {
-        match self { Self::Servicio(p) if id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') => pedir(p, "GET", &format!("/vision/{id}.jpg"), None).ok(), _ => None }
+    pub fn foto(&self, id: &str) -> Option<Vec<u8>> { match self { Self::Propio(n) => n.foto(id), Self::Ejemplo => None } }
+    /// Aunque la ventana esté cerrada, mantiene al día iCloud cada minuto y anota el total de cada día.
+    pub fn mantener(&self) {
+        let Self::Propio(n) = self else { return };
+        let n = n.clone();
+        std::thread::spawn(move || for i in 1u64.. {
+            std::thread::sleep(Duration::from_secs(60));
+            if Self::vecina(&n).is_some() { continue; }
+            if i % 60 == 0 { if let Err(e) = n.todo() { eprintln!("{e}"); } } else { n.sincronizar(); }
+        });
     }
 }
+fn entender(b: &[u8]) -> Result<Datos, String> { serde_json::from_slice(b).map_err(|e| format!("No entendí los datos: {e}")) }
 
 /// Una petición HTTP a este mismo Mac. Nunca sale a internet.
 fn pedir(puerto: u16, metodo: &str, ruta: &str, cuerpo: Option<&[u8]>) -> Result<Vec<u8>, String> {
@@ -181,33 +277,35 @@ fn abrir(r: &[u8]) -> Result<Vec<u8>, String> {
 mod pruebas {
     use super::*;
 
+    /// Los mismos cambios por los dos caminos, cada uno con su copia: `NIWA_COPIA=<config.json> NIWA_VECINA=4328 cargo test -- --ignored`.
     #[test]
-    fn el_ejemplo_cede_cuando_la_app_aparece() {
-        let t = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let p = t.local_addr().unwrap().port();
-        assert_eq!(Origen::Ejemplo.buscar(Some(p)), Origen::Servicio(p));
-        assert_eq!(Origen::Ejemplo.buscar(None), Origen::Ejemplo);
-        drop(t);
-        assert_eq!(Origen::Ejemplo.buscar(Some(p)), Origen::Ejemplo);
-    }
-
-    /// Contra una copia del servicio: `NIWA_COPIA=4328 cargo test -- --ignored`. Nunca contra los datos de verdad.
-    #[test]
-    #[ignore = "necesita una copia de la app encendida"]
-    fn guarda_en_la_app_y_se_lee_de_vuelta() {
-        let p: u16 = std::env::var("NIWA_COPIA").expect("falta NIWA_COPIA").parse().unwrap();
-        assert_ne!(p, 4327, "ese es el puerto de los datos de verdad");
-        let o = Origen::Servicio(p);
-        let a = o.leer().unwrap();
-        let id = format!("prueba{}", a.tareas.len());
-        o.guardar(&Cambio::Nueva { id: id.clone(), texto: "Prueba ñ".into(), area: "Personal".into(), fecha: Some(a.hoy.clone()) }).unwrap();
-        o.guardar(&Cambio::Marcar(id.clone())).unwrap();
-        let b = o.leer().unwrap();
-        assert_eq!(b.tareas.len(), a.tareas.len() + 1);
-        assert!(b.tareas.iter().any(|t| t.id == id && t.texto == "Prueba ñ" && t.hecha));
-        let m = a.metas[0].clone();
-        o.guardar(&Cambio::Avance(m.id.clone(), m.avance + 5.)).unwrap();
-        assert_eq!(o.leer().unwrap().metas.iter().find(|x| x.id == m.id).unwrap().avance, (m.avance + 5.).min(100.));
+    #[ignore = "necesita dos copias de los datos y la otra app encendida con una de ellas"]
+    fn guarda_igual_que_la_otra_app() {
+        let c = Config::leer(std::env::var("NIWA_COPIA").expect("falta NIWA_COPIA").as_ref()).unwrap().unwrap();
+        let p: u16 = std::env::var("NIWA_VECINA").expect("falta NIWA_VECINA").parse().unwrap();
+        assert!(p != 4327 && c.nube.is_none(), "esos son los datos de verdad");
+        let foto = std::env::temp_dir().join("niwa-prueba.png");
+        image::RgbImage::new(20, 10).save(&foto).unwrap();
+        let hacer = |o: Origen| {
+            let d = o.leer().unwrap();
+            let (t, m) = (Tarea { id: "tp".into(), texto: "  Prueba ñ ".into(), area: "Otra".into(), fecha: Some(d.hoy.clone()), ..Default::default() }, Meta { id: "mp".into(), texto: "Meta".into(), area: "Salud".into(), ..Default::default() });
+            let uno = |tipo: &str| d.posiciones.iter().find(|p| p.tipo == tipo).map(|p| p.id.clone());
+            let mut v = vec![Cambio::Nueva(t), Cambio::Marcar("tp".into()), Cambio::NuevaMeta(m), Cambio::Avance("mp".into(), 35.), Cambio::NuevoHabito(Habito { id: "hp".into(), nombre: "Leer".into() }), Cambio::MarcarHabito { id: "hp".into(), dia: d.hoy.clone() }, Cambio::Animo(4.), Cambio::Sueno(7.5), Cambio::Semestre("2027-02-01".into(), "2027-06-01".into()), Cambio::Frase("Una frase".into()), Cambio::Foto(foto.clone())];
+            for (i, tipo) in ["efectivo", "accion", "fondo"].iter().enumerate() { v.extend(uno(tipo).map(|id| Cambio::Inversion { id, cantidad: 1234.5, costo: (i != 1).then_some(1000.), tasa: (i == 0).then_some(5.5) })); }
+            for c in &v { o.guardar(c).unwrap(); }
+            let d = o.leer().unwrap();
+            assert!(d.tareas.iter().any(|t| t.id == "tp" && t.hecha && t.texto == "Prueba ñ" && t.area == "Personal"));
+            let f = d.vision.last().unwrap().clone();
+            assert!(f.foto && o.foto(&f.id).is_some_and(|b| b.starts_with(&[0xff, 0xd8])) || !matches!(&o, Origen::Propio(n) if n.config.puerto.is_none()));
+            o.guardar(&Cambio::QuitarVision(f.id.clone())).unwrap();
+            let mut v: Value = serde_json::from_str(&o.json().unwrap()).unwrap();
+            for x in v["vision"].as_array_mut().unwrap() { x["id"] = Value::Null; }
+            for k in ["preciosDe", "fuentes"] { v[k] = Value::Null; }
+            v
+        };
+        let (a, b) = (hacer(Origen::propio(c.clone())), hacer(Origen::propio(Config { puerto: Some(p), ..c })));
+        for k in a.as_object().unwrap().keys() { if k != "posiciones" && k != "jira" { assert!(crate::nucleo::valor::igual(&a[k], &b[k]), "{k}:\n{}\n{}", a[k], b[k]); } }
+        for (x, y) in a["posiciones"].as_array().unwrap().iter().zip(b["posiciones"].as_array().unwrap()) { for k in ["nativo", "costo", "tasa", "gana", "cantidad"] { assert!((x[k].as_f64().unwrap_or(0.) - y[k].as_f64().unwrap_or(0.)).abs() < 0.02, "{k}"); } }
     }
     fn ejemplo() -> Datos { Origen::Ejemplo.leer().unwrap() }
     #[test]
@@ -233,9 +331,9 @@ mod pruebas {
         let t: Tarea = serde_json::from_str(r#"{"id":"a","texto":"x","hecha":false,"fecha":null,"area":"Personal","nuevo":{"b":1}}"#).unwrap();
         assert_eq!(serde_json::to_value(&t).unwrap()["nuevo"]["b"], 1);
         let mut d = Datos { tareas: vec![t], metas: vec![Meta { id: "m".into(), ..Default::default() }], ..Default::default() };
-        assert_eq!(d.aplicar(&Cambio::Marcar("a".into())), "tareas");
+        assert_eq!(d.aplicar(&Cambio::Marcar("a".into())).0, "/api/guardar/tareas");
         assert!(d.tareas[0].hecha && !d.tareas[0].resto.is_empty());
-        assert_eq!(d.aplicar(&Cambio::Avance("m".into(), 130.)), "metas");
+        assert_eq!(d.aplicar(&Cambio::Avance("m".into(), 130.)).0, "/api/guardar/metas");
         assert_eq!(d.metas[0].avance, 100.);
     }
     #[test]

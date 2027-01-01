@@ -3,6 +3,7 @@ mod bonsai;
 mod campo;
 mod datos;
 mod fechas;
+mod nucleo;
 mod piezas;
 mod tablero;
 mod texto;
@@ -10,32 +11,36 @@ mod vistas;
 
 use bonsai::motor::Momento;
 use datos::Origen;
+use nucleo::config::{self, Config};
 use gpui::{prelude::*, *};
-use std::time::Instant;
+use std::{path::PathBuf, rc::Rc, time::Instant};
 use tablero::{Opciones, Seccion, Tablero};
 
 pub const LETRA: &str = ".AppleSystemUIFontRounded";
 actions!(niwa, [Cerrar, CerrarVentana, Minimizar]);
 
 const AYUDA: &str = "Niwa
-  --ejemplo             usa datos inventados, sin buscar la app
-  --puerto <n>          puerto del servicio de datos en este Mac (4327)
+  --ejemplo             usa datos inventados
+  --config <archivo>    otra configuración (la de siempre está en ~/Library/Application Support/Niwa/config.json)
+  --datos               escribe los datos en JSON y se cierra
   --hora <momento>      alba, dia, tarde o noche
   --anio <0 a 1>        cuánto ha crecido el bonsái
   --seccion <nombre>    hoy, agenda, trabajo, universidad, salud, metas, paquetes, vision, dinero o inversiones
   --bajar <puntos>      abre la sección desplazada hacia abajo
   --medir               escribe cuánto tarda en abrir y en dibujar, y se cierra";
 
-struct Pedido { origen: Origen, opciones: Opciones, medir: bool }
+struct Pedido { ejemplo: bool, config: Option<PathBuf>, datos: bool, opciones: Opciones, medir: bool }
 fn leer_pedido(a: impl Iterator<Item = String>) -> Result<Pedido, String> {
     let mut a = a.peekable();
-    let (mut puerto, mut ejemplo, mut o, mut medir) = (None, false, Opciones::default(), false);
+    let mut p = Pedido { ejemplo: false, config: None, datos: false, opciones: Opciones::default(), medir: false };
+    let o = &mut p.opciones;
     while let Some(x) = a.next() {
         let mut valor = || a.next().ok_or(format!("A {x} le falta un valor"));
         match x.as_str() {
-            "--ejemplo" => ejemplo = true,
-            "--medir" => medir = true,
-            "--puerto" => puerto = Some(valor()?.parse::<u16>().map_err(|_| "El puerto no es un número".to_string())?),
+            "--ejemplo" => p.ejemplo = true,
+            "--medir" => p.medir = true,
+            "--datos" => p.datos = true,
+            "--config" => p.config = Some(valor()?.into()),
             "--anio" => o.anio = Some(valor()?.parse::<f32>().ok().filter(|n| (0. ..=1.).contains(n)).ok_or("El año va de 0 a 1")?),
             "--hora" => o.hora = Some(match valor()?.as_str() { "alba" => Momento::Alba, "dia" => Momento::Dia, "tarde" => Momento::Tarde, "noche" => Momento::Noche, _ => return Err("La hora es alba, dia, tarde o noche".into()) }),
             "--seccion" => o.seccion = Some(Seccion::de(&valor()?).ok_or("No conozco esa sección")?),
@@ -45,32 +50,55 @@ fn leer_pedido(a: impl Iterator<Item = String>) -> Result<Pedido, String> {
             x => return Err(format!("No conozco {x}\n\n{AYUDA}")),
         }
     }
-    // sin el servicio se ve el ejemplo; si se pidió un puerto, se respeta y avisa
-    let origen = match puerto { Some(p) if !ejemplo => Origen::Servicio(p), _ => Origen::Ejemplo };
-    if !ejemplo && puerto.is_none() { o.buscar = Some(4327); }
-    Ok(Pedido { origen, opciones: o, medir })
+    Ok(p)
+}
+
+/// Las teclas y lo que hacen en toda la app, tenga o no algo elegido la ventana.
+pub fn acciones(cx: &mut App) {
+    cx.bind_keys(campo::teclas());
+    cx.bind_keys([KeyBinding::new("cmd-q", Cerrar, None), KeyBinding::new("cmd-w", CerrarVentana, None), KeyBinding::new("cmd-m", Minimizar, None)]);
+    cx.on_action(|_: &Cerrar, cx| cx.quit());
+    // la ventana está ocupada mientras atiende la tecla: se cierra justo después
+    let luego = |cx: &mut App, f: fn(&mut Window)| cx.defer(move |cx| if let Some(v) = cx.active_window() { let _ = v.update(cx, |_, w, _| f(w)); });
+    cx.on_action(move |_: &CerrarVentana, cx| luego(cx, Window::remove_window));
+    cx.on_action(move |_: &Minimizar, cx| luego(cx, |w| w.minimize_window()));
 }
 
 fn main() {
     let t0 = Instant::now();
-    let p = match leer_pedido(std::env::args().skip(1)) { Ok(p) => p, Err(e) => { eprintln!("{e}"); std::process::exit(2) } };
-    gpui_platform::application().with_assets(piezas::Recursos).with_quit_mode(QuitMode::LastWindowClosed).run(move |cx: &mut App| {
-        cx.bind_keys(campo::teclas());
-        cx.bind_keys([KeyBinding::new("cmd-q", Cerrar, None), KeyBinding::new("cmd-w", CerrarVentana, None), KeyBinding::new("cmd-m", Minimizar, None)]);
-        cx.on_action(|_: &Cerrar, cx| cx.quit());
-        cx.set_menus(vec![Menu::new("Niwa").items([MenuItem::action("Cerrar Niwa", Cerrar)]), Menu::new("Ventana").items([MenuItem::action("Minimizar", Minimizar), MenuItem::action("Cerrar ventana", CerrarVentana)])]);
+    let salir = |e: String| -> ! { eprintln!("{e}"); std::process::exit(2) };
+    let p = leer_pedido(std::env::args().skip(1)).unwrap_or_else(|e| salir(e));
+    // sin configuración se ve el ejemplo
+    let config = if p.ejemplo { None } else { Config::leer(&p.config.clone().unwrap_or_else(config::lugar)).unwrap_or_else(|e| salir(e)) };
+    if p.config.is_some() && config.is_none() { salir("No encontré esa configuración".into()); }
+    let origen = config.map_or(Origen::Ejemplo, Origen::propio);
+    if p.datos { match origen.json() { Ok(v) => return println!("{v}"), Err(e) => salir(e) } }
+    origen.mantener();
+    let app = gpui_platform::application().with_assets(piezas::Recursos).with_quit_mode(QuitMode::LastWindowClosed);
+    // con datos propios, cerrar la ventana deja la app en el Dock y los datos al día; tocar el ícono la vuelve a abrir
+    let app = if origen.es_ejemplo() { app } else { app.with_quit_mode(QuitMode::Explicit) };
+    let (medir_, opciones) = (p.medir, p.opciones);
+    let ventana = Rc::new(move |cx: &mut App| {
         let op = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1360.), px(880.)), cx))),
             window_min_size: Some(size(px(980.), px(600.))),
             titlebar: Some(TitlebarOptions { title: Some("Niwa".into()), appears_transparent: true, traffic_light_position: Some(point(px(28.), px(28.))) }),
             ..Default::default()
         };
+        let (origen, opciones) = (origen.clone(), opciones.clone());
         cx.open_window(op, move |w, cx| {
-            let t = cx.new(|cx| Tablero::nuevo(p.origen, p.opciones, w, cx));
-            if p.medir { medir(t0, &t, w, cx); }
+            let t = cx.new(|cx| Tablero::nuevo(origen, opciones, w, cx));
+            if medir_ { medir(t0, &t, w, cx); }
             t
         }).detach_and_log_err(cx);
         cx.activate(true);
+    });
+    let otra = ventana.clone();
+    app.on_reopen(move |cx| if cx.windows().is_empty() { otra(cx) });
+    app.run(move |cx: &mut App| {
+        acciones(cx);
+        cx.set_menus(vec![Menu::new("Niwa").items([MenuItem::action("Cerrar Niwa", Cerrar)]), Menu::new("Ventana").items([MenuItem::action("Minimizar", Minimizar), MenuItem::action("Cerrar ventana", CerrarVentana)])]);
+        ventana(cx);
     });
 }
 
@@ -110,9 +138,8 @@ mod pruebas {
     #[test]
     fn las_opciones_se_entienden_o_explican_que_falta() {
         let p = de("--ejemplo --hora noche --anio 0.5 --seccion salud").unwrap();
-        assert_eq!((p.origen, p.opciones.hora, p.opciones.anio, p.opciones.seccion, p.medir), (Origen::Ejemplo, Some(Momento::Noche), Some(0.5), Some(Seccion::Salud), false));
-        assert_eq!((p.opciones.buscar, de("").unwrap().opciones.buscar), (None, Some(4327)));
-        assert_eq!(de("--puerto 4999").unwrap().origen, Origen::Servicio(4999));
-        for malo in ["--anio 2", "--hora ayer", "--puerto x", "--seccion nada", "--puerto", "--otra"] { assert!(de(malo).is_err(), "{malo}"); }
+        assert_eq!((p.ejemplo, p.opciones.hora, p.opciones.anio, p.opciones.seccion, p.medir), (true, Some(Momento::Noche), Some(0.5), Some(Seccion::Salud), false));
+        assert_eq!((de("").unwrap().ejemplo, de("--config /a/b.json --datos").unwrap().config), (false, Some("/a/b.json".into())));
+        for malo in ["--anio 2", "--hora ayer", "--seccion nada", "--config", "--otra"] { assert!(de(malo).is_err(), "{malo}"); }
     }
 }

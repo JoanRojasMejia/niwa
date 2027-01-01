@@ -53,6 +53,24 @@ pub fn boton(id: impl Into<ElementId>, t: Tono, s: impl Into<SharedString>) -> S
     let (f, l) = if t.claro() { (TINTA, 0xffffff) } else { (AMARILLO, TINTA) };
     div().id(id).debug_selector(move || nombre.to_string()).flex_none().h(px(44.)).px(px(18.)).flex().items_center().justify_center().rounded_full().bg(rgb(f)).text_color(rgb(l)).font_weight(FontWeight::MEDIUM).whitespace_nowrap().cursor_pointer().hover(|s| s.opacity(0.88)).child(s.into())
 }
+/// La × para quitar algo.
+pub fn equis(id: impl Into<SharedString>, t: Tono) -> Stateful<Div> {
+    let id = id.into();
+    let (n, p) = (id.to_string(), t.piel());
+    div().id(id).debug_selector(move || n).flex_none().size(px(32.)).rounded_full().flex().items_center().justify_center().text_size(px(20.)).line_height(px(20.)).text_color(p.suave).cursor_pointer().hover(move |s| s.bg(p.linea).text_color(p.letra)).child("×")
+}
+/// Una opción que se elige tocándola.
+pub fn opcion(id: impl Into<SharedString>, si: bool, s: impl Into<SharedString>) -> Stateful<Div> {
+    let id = id.into();
+    let n = id.to_string();
+    div().id(id).debug_selector(move || n).h(px(38.)).px(px(15.)).rounded_full().flex().items_center().text_size(px(15.)).font_weight(FontWeight::MEDIUM).whitespace_nowrap().cursor_pointer().map(|d| if si { d.bg(rgb(TINTA)).text_color(rgb(0xffffff)) } else { d.bg(rgba(0x17151c1a)).hover(|s| s.bg(rgba(0x17151c30))) }).child(s.into())
+}
+/// Un botón pequeño que no llama la atención, para tarjetas oscuras.
+pub fn ligero(id: impl Into<SharedString>, s: impl Into<SharedString>) -> Stateful<Div> {
+    let id = id.into();
+    let n = id.to_string();
+    div().id(id).debug_selector(move || n).h(px(34.)).px(px(14.)).rounded_full().flex().items_center().justify_center().text_size(px(15.)).whitespace_nowrap().bg(rgba(0xffffff1f)).hover(|s| s.bg(rgba(0xffffff33))).cursor_pointer().child(s.into())
+}
 pub fn sube_o_baja(t: Tono, n: f64, s: String) -> Div {
     let c = if t.claro() { if n < 0. { 0x9c2424 } else { 0x1f5c2a } } else if n < 0. { BAJA } else { SUBE };
     div().whitespace_nowrap().text_color(rgb(c)).child(format!("{} {s}", if n < 0. { "▼" } else { "▲" }))

@@ -2,8 +2,6 @@
 use crate::{datos::*, fechas, piezas::*, tablero::*, texto::*};
 use gpui::{prelude::*, *};
 
-const AREAS: [&str; 6] = ["Personal", "Trabajo", "Universidad", "Salud", "Dinero", "Moto"];
-
 impl Tablero {
     pub fn agenda(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (d, h, r) = (self.d.clone(), self.hoy_es(), Tono::Rosa);
@@ -29,12 +27,9 @@ impl Tablero {
         ts.sort_by_key(|t| (t.hecha, fecha(t).unwrap_or(i64::MAX)));
         for t in ts { let p = filas.is_empty(); filas.push(self.tarea(t, r, p, cx)); }
         if filas.is_empty() { filas.push(renglon(r, true).child(match self.cuando { Cuando::Hoy => "Nada para hoy. Disfruta el día.", Cuando::Manana => "Nada para mañana todavía.", Cuando::Despues => "Nada pendiente para después." })); }
-        let areas = div().flex().flex_wrap().gap(px(8.)).children(AREAS.map(|x| {
-            let si = self.area == x;
-            div().id(x).h(px(36.)).px(px(14.)).rounded_full().flex().items_center().text_size(px(15.)).font_weight(FontWeight::MEDIUM).cursor_pointer().map(|d| if si { d.bg(rgb(TINTA)).text_color(rgb(0xffffff)) } else { d.bg(rgba(0x17151c1a)) }).child(x).on_click(cx.listener(move |t, _, _, cx| { t.area = x; cx.notify(); }))
-        }));
+        let areas = div().flex().flex_wrap().gap(px(8.)).children(AREAS.map(|x| opcion(x, self.area == x, x).on_click(cx.listener(move |t, _, _, cx| { t.area = x; cx.notify(); }))));
         let dia = tarjeta(r, 12).child(fila().child(h2("Tu día a día")).child(div().flex().children(pest))).child(div().flex().flex_col().children(filas)).child(areas)
-            .child(div().flex().gap(px(8.)).child(self.campo.clone()).child(boton("agrega", r, "Agregar").on_click(cx.listener(|t, _, _, cx| t.campo.update(cx, |c, cx| c.enviar(cx))))));
+            .child(self.forma(Caja::Tarea, None, "agrega", r, "Agregar", cx));
 
         // el mes
         let (uno, n) = (fechas::de_partes(a, m, 1), fechas::de_partes(if m == 12 { a + 1 } else { a }, m % 12 + 1, 1) - fechas::de_partes(a, m, 1));
@@ -60,6 +55,6 @@ impl Tablero {
         let viene = tarjeta(t, 4).child(h2("Lo que viene")).child(div().flex().flex_col().children(viene));
         let fest: Vec<_> = citas.iter().filter(|c| c.festivo && c.fecha >= h).collect();
         let fest = (!fest.is_empty()).then(|| tarjeta(Tono::Amarillo, 12).child(h2("Festivos de Colombia")).child(div().grid().grid_cols(4).gap(px(16.)).children(fest.iter().map(|c| dos(fuerte(fechas::corta(&fechas::iso(c.fecha))), div().child(c.titulo.clone())).child(suave(Tono::Amarillo, mayuscula(fechas::SEMANA[fechas::dia_semana(c.fecha)])))))));
-        div().child(cabeza).child(rejilla().child(dia).child(mes).child(viene).children(fest)).into_any_element()
+        div().child(cabeza).children(self.fuente(&["google"])).child(rejilla().child(dia).child(mes).child(viene).children(fest)).into_any_element()
     }
 }

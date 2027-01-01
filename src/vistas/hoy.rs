@@ -79,7 +79,7 @@ impl Tablero {
         let mut filas: Vec<Div> = pend.iter().take(3).enumerate().map(|(i, t)| renglon(r, i == 0).child(self.casilla(t, r, cx)).child(div().flex_1().truncate().child(t.texto.clone()))).collect();
         for c in citas.iter().take(3 - filas.len()) { let p = filas.is_empty(); let h = if c.festivo { "Festivo".into() } else { c.hora.clone() }; filas.push(renglon(r, p).child(div().flex_1().truncate().child(c.corto.clone().unwrap_or(c.titulo.clone()))).when(!h.is_empty(), |d| d.child(pildora(r, h)))); }
         if filas.is_empty() { filas.push(renglon(r, true).child("Todo al día")); }
-        let dia = tarjeta(r, 6).id("dia").min_h(px(176.)).gap(px(4.)).child(fila().child(h2("Tu día")).child(div().id("mas").size(px(40.)).rounded_full().bg(rgb(TINTA)).text_color(rgb(0xffffff)).flex().items_center().justify_center().text_size(px(22.)).cursor_pointer().child("+").on_click(cx.listener(|t, _, w, cx| { t.ver_para(Cuando::Hoy, cx); t.ir(Seccion::Agenda, w, cx); let f = t.campo.focus_handle(cx); w.focus(&f, cx); }))))
+        let dia = tarjeta(r, 6).id("dia").min_h(px(176.)).gap(px(4.)).child(fila().child(h2("Tu día")).child(div().id("mas").size(px(40.)).rounded_full().bg(rgb(TINTA)).text_color(rgb(0xffffff)).flex().items_center().justify_center().text_size(px(22.)).cursor_pointer().child("+").on_click(cx.listener(|t, _, w, cx| { t.ver_para(Cuando::Hoy, cx); t.ir(Seccion::Agenda, w, cx); let f = t.caja(Caja::Tarea).focus_handle(cx); w.focus(&f, cx); }))))
             .child(div().flex().flex_col().children(filas)).when(total > 3, |d| d.child(suave(r, format!("{} más", total - 3)).mt_auto()));
         div().flex().flex_col().gap(px(16.)).child(self.portada(cx)).child(rejilla().child(dia).children(v)).into_any_element()
     }

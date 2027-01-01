@@ -1,4 +1,4 @@
-//! Dinero e Inversiones. Solo para mirar: desde aquí no se mueve plata.
+//! Dinero e Inversiones. Desde aquí no se mueve plata: solo se corrige lo que la app tiene anotado.
 use crate::{datos::*, fechas, piezas::*, tablero::*, texto::*};
 use gpui::{prelude::*, *};
 use std::collections::{BTreeMap, BTreeSet};
@@ -81,6 +81,17 @@ impl Tablero {
             .child(fila().child(suave(Tono::Tarjeta, fechas::corta(&s[0].0))).child(suave(Tono::Tarjeta, fechas::corta(&s[n - 1].0))))
     }
 
+    /// La ventana para corregir una inversión.
+    pub fn edicion(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (p, t) = (self.editando.as_ref().and_then(|id| self.d.posiciones.iter().find(|p| p.id == *id))?, Tono::Lila);
+        let efectivo = p.tipo == "efectivo";
+        let que = match p.tipo.as_str() { "accion" => "Escribe cuántas acciones tienes.".into(), "cripto" => "Escribe cuánto tienes, por ejemplo 0,0025.".into(), "fondo" => format!("Escribe el saldo en pesos que ves en {}. Desde ahí se actualiza solo con el valor diario del fondo.", p.app), _ => format!("Escribe el saldo en {}.", if p.moneda == "USD" { "dólares" } else { "pesos" }) };
+        let pregunta = |s: &'static str, c: Caja| div().flex().flex_col().gap(px(6.)).child(div().font_weight(FontWeight::MEDIUM).child(s)).child(div().flex().child(self.caja(c)));
+        Some(div().absolute().inset_0().bg(rgba(0x0c0b12b3)).occlude().flex().items_center().justify_center().child(tarjeta(t, 1).w(px(460.)).gap(px(16.)).child(h2(format!("{}, {}", p.nombre, p.app))).child(suave(t, que))
+            .child(pregunta("¿Cuánto tienes hoy?", Caja::Cantidad)).child(pregunta(if efectivo { "¿Cuánto has puesto, sin contar intereses?" } else { "¿Cuánto pagaste en total?" }, Caja::Costo)).when(efectivo, |d| d.child(pregunta("¿Cuánto crece al año, en %?", Caja::Tasa)))
+            .child(div().flex().justify_end().gap(px(8.)).child(opcion("cancela", false, "Cancelar").h(px(44.)).on_click(cx.listener(|t, _, _, cx| { t.editando = None; cx.notify(); }))).child(boton("guarda", t, "Guardar").on_click(cx.listener(|t, _, _, cx| t.enviar(Caja::Cantidad, cx)))))))
+    }
+
     pub fn inversiones(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (d, o, t, v) = (self.d.clone(), Tono::Oscuro, Tono::Tarjeta, Tono::Verde);
         let trm = d.trm.filter(|x| *x > 0.);
@@ -100,16 +111,16 @@ impl Tablero {
             tarjeta(v, 12).child(fila().child(h2("Tus dólares que crecen solos")).child(dolares(crecen.iter().map(|c| c.1).sum()))).child(div().grid().grid_cols(3).gap(px(16.)).children([(f(365.), "Al día"), (f(12.), "Al mes"), (f(1.), "Al año")].map(|(n, s)| dos(grande(dolares(n)), suave(v, format!("{s}, {}", pesos(n * trm)))))))
                 .child(suave(v, format!("{}. Es un cálculo con la tasa de hoy, si no retiras nada.", crecen.iter().map(|c| format!("{} al {} anual", c.0, por_ciento(c.2))).collect::<Vec<_>>().join(" y "))))
         });
-        let w = [4.2, 1.6, 2., 2., 2.];
+        let w = [4.2, 1.6, 2., 2., 2., 1.1];
         let filas = d.posiciones.iter().map(|p| {
             let cant = if p.tipo == "efectivo" { String::new() } else { p.cantidad.map_or(String::new(), |c| corto(c, 6)) };
             let precio = match (p.tasa, p.precio) { (Some(x), _) if x > 0. => div().child(format!("{} anual", por_ciento(x))), (_, Some(x)) => div().child(moneda(x, &p.moneda)), _ => div() };
             let pct = p.dia_pct.map(|x| sube_o_baja(t, x, format!("{}%", corto(x.abs(), 1))).text_size(px(14.)));
             let valor = div().flex().flex_col().items_end().child(p.cop.map_or("Falta".into(), pesos)).when(p.moneda == "USD", |e| e.children(p.nativo.map(|n| suave(t, dolares(n)))));
             let g = p.gana.map_or(div(), |g| div().flex().flex_col().items_end().child(sube_o_baja(t, g, moneda(g.abs(), &p.moneda))).children(p.costo.filter(|c| *c > 0.).map(|c| suave(t, por_ciento(g / c)))));
-            celdas(&w, [dos(div().child(p.nombre.clone()), suave(t, p.app.clone())).into_any_element(), div().child(cant).into_any_element(), div().flex().flex_col().items_end().child(precio).children(pct).into_any_element(), valor.into_any_element(), g.into_any_element()]).py(px(10.)).border_t_1().border_color(rgb(LINEA))
+            celdas(&w, [dos(div().child(p.nombre.clone()), suave(t, p.app.clone())).into_any_element(), div().child(cant).into_any_element(), div().flex().flex_col().items_end().child(precio).children(pct).into_any_element(), valor.into_any_element(), g.into_any_element(), div().child({ let id = p.id.clone(); ligero(format!("editar-{}", p.id), "Editar").on_click(cx.listener(move |t, _, w, cx| t.editar(&id, w, cx))) }).into_any_element()]).py(px(10.)).border_t_1().border_color(rgb(LINEA))
         });
-        let tabla = tarjeta(t, 12).child(h2("Cada inversión")).child(div().flex().flex_col().child(celdas(&w, ["Inversión", "Cantidad", "Precio", "Valor", "Ganancia"].map(|x| suave(t, x).into_any_element())).pb(px(8.))).children(filas)).child(suave(t, "La ganancia compara con lo que pusiste, al dólar de hoy: no cuenta si el dólar subió o bajó."));
+        let tabla = tarjeta(t, 12).child(h2("Cada inversión")).child(div().flex().flex_col().child(celdas(&w, ["Inversión", "Cantidad", "Precio", "Valor", "Ganancia", ""].map(|x| suave(t, x).into_any_element())).pb(px(8.))).children(filas)).child(suave(t, "La ganancia compara con lo que pusiste, al dólar de hoy: no cuenta si el dólar subió o bajó."));
         div().child(encabezado("Inversiones")).child(rejilla().child(total).child(linea).children(solos).child(tabla)).into_any_element()
     }
 }

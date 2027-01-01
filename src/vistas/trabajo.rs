@@ -14,13 +14,13 @@ impl Tablero {
         let otras: Vec<_> = d.tareas.iter().filter(|t| t.area == "Trabajo" && !t.hecha).enumerate().map(|(i, x)| self.tarea(x, a, i == 0, cx)).collect();
         let hechas: Vec<_> = d.jira.hechas.iter().map(|x| self.hu(x, t, false, x.clave.clone(), None, Some(div().w(px(130.)).flex_none().flex().child(pildora(t, fechas::corta(&x.mov)))), cx)).collect();
         let nada = |v: bool, s: &'static str| v.then(|| div().py(px(10.)).child(s));
-        div().child(encabezado("Trabajo")).child(rejilla()
+        div().child(encabezado("Trabajo")).children(self.fuente(&["jira"])).child(rejilla()
             .child(tarjeta(o, 7).child(fila().child(h2("Tus HUs abiertas")).child(pildora(o, abiertas.len().to_string()))).children(nada(abiertas.is_empty(), "No tienes HUs abiertas.")).child(div().flex().flex_col().children(abiertas)))
-            .child(tarjeta(a, 5).child(h2("Otras cosas del trabajo")).children(nada(otras.is_empty(), "Nada anotado.")).child(div().flex().flex_col().children(otras)))
+            .child(tarjeta(a, 5).child(h2("Otras cosas del trabajo")).children(nada(otras.is_empty(), "Nada anotado.")).child(div().flex().flex_col().children(otras)).child(div().mt_auto().child(self.forma(Caja::Trabajo, None, "agrega-trabajo", a, "Agregar", cx))))
             .child(tarjeta(t, 12).child(h2("Lo último que terminaste")).child(div().grid().grid_cols(2).gap_x(px(28.)).children(hechas)))).into_any_element()
     }
 
-    pub fn universidad(&mut self) -> AnyElement {
+    pub fn universidad(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(u) = &self.d.uni else { return encabezado("Universidad").into_any_element() };
         let hechos: i64 = u.historial.iter().map(|h| h.creditos).sum();
         let def = |n: &Nota| u.historial.iter().find(|h| h.codigo == n.codigo && h.periodo == u.periodo).map(|h| h.nota);
@@ -42,6 +42,9 @@ impl Tablero {
             }))
         });
         let horario = tarjeta(t, 12).child(fila().child(h2(format!("Tu horario {}", u.siguiente))).child(suave(t, format!("{}, {} créditos", cuantos(u.clases.len(), "materia", "materias"), u.clases.iter().map(|c| c.creditos).sum::<i64>())))).child(div().grid().grid_cols(6).gap(px(10.)).children(semana));
+        // las fechas solo se piden si faltan o si el semestre ya terminó
+        let fechas_ = (u.inicio.is_none() || u.fin.as_ref().is_none_or(|f| self.d.hoy > *f)).then(|| tarjeta(a, 12).child(h2("¿Cuándo empieza y termina el semestre?")).child(suave(a, "Con esas fechas, tus clases aparecen en Agenda y en Hoy.")).child(div().flex().gap(px(8.)).child(div().w(px(220.)).flex().child(self.caja(Caja::Desde))).child(div().w(px(220.)).flex().child(self.caja(Caja::Hasta))).child(boton("guarda-semestre", a, "Guardar fechas").on_click(cx.listener(|t, _, _, cx| t.enviar(Caja::Desde, cx))))));
+        let enlaces = [("notas", "Ver notas"), ("horario", "Ver horario")].into_iter().filter_map(|(k, s)| Some((k, s, u.enlaces.get(k).filter(|e| e.starts_with("https://"))?.clone()))).map(|(k, s, e)| boton(k, t, s).on_click(cx.listener(move |_, _, _, cx| cx.open_url(&e)))).collect::<Vec<_>>();
         // sin notas por corte, esas tres columnas sobran
         let cortes = u.notas.iter().any(|n| n.m1.or(n.m2).or(n.m3).is_some());
         let solo = |v: Vec<AnyElement>| v.into_iter().enumerate().filter(move |(i, _)| cortes || *i == 0 || *i == 4).map(|x| x.1);
@@ -51,6 +54,6 @@ impl Tablero {
             let c = |x: Option<f64>| div().child(x.map_or(String::new(), |x| numero(x, if (x * 10.).fract().abs() > 1e-3 && (x * 10.).fract().abs() < 0.999 { 2 } else { 1 }))).into_any_element();
             celdas(pesos, solo(vec![dos(div().child(n.materia.clone()), suave(t, format!("{} créditos", n.creditos))).into_any_element(), c(n.m1), c(n.m2), c(n.m3), fuerte(nota(def(n), 1)).text_size(px(18.)).into_any_element()])).py(px(10.)).border_t_1().border_color(rgb(LINEA))
         });
-        div().child(encabezado("Universidad")).child(rejilla().children(arriba).child(horario).child(tarjeta(t, 12).child(h2(format!("Notas de {}", u.periodo))).child(div().flex().flex_col().child(cab.pb(px(8.))).children(filas)))).into_any_element()
+        div().child(encabezado("Universidad").child(div().flex().gap(px(8.)).children(enlaces))).child(rejilla().children(arriba).children(fechas_).child(horario).child(tarjeta(t, 12).child(h2(format!("Notas de {}", u.periodo))).child(div().flex().flex_col().child(cab.pb(px(8.))).children(filas)))).into_any_element()
     }
 }

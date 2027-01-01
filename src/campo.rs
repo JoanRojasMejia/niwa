@@ -3,28 +3,25 @@ use gpui::{prelude::*, *};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
-actions!(campo, [Borrar, BorrarAdelante, Izquierda, Derecha, ElegirIzquierda, ElegirDerecha, ElegirTodo, Inicio, Fin, Pegar, Cortar, Copiar, Enviar, Salir]);
+actions!(campo, [Borrar, BorrarAdelante, Izquierda, Derecha, ElegirIzquierda, ElegirDerecha, ElegirTodo, Inicio, Fin, Pegar, Cortar, Copiar, Enviar, Salir, Siguiente, Anterior]);
 pub fn teclas() -> Vec<KeyBinding> {
     let c = Some("Campo");
     vec![KeyBinding::new("backspace", Borrar, c), KeyBinding::new("delete", BorrarAdelante, c), KeyBinding::new("left", Izquierda, c), KeyBinding::new("right", Derecha, c), KeyBinding::new("shift-left", ElegirIzquierda, c), KeyBinding::new("shift-right", ElegirDerecha, c),
         KeyBinding::new("cmd-a", ElegirTodo, c), KeyBinding::new("home", Inicio, c), KeyBinding::new("end", Fin, c), KeyBinding::new("cmd-left", Inicio, c), KeyBinding::new("cmd-right", Fin, c), KeyBinding::new("cmd-v", Pegar, c), KeyBinding::new("cmd-x", Cortar, c), KeyBinding::new("cmd-c", Copiar, c),
-        KeyBinding::new("enter", Enviar, c), KeyBinding::new("escape", Salir, c)]
+        KeyBinding::new("enter", Enviar, c), KeyBinding::new("escape", Salir, None), KeyBinding::new("tab", Siguiente, c), KeyBinding::new("shift-tab", Anterior, c)]
 }
-const MAXIMO: usize = 300;
 
-pub struct Enviado(pub String);
-pub struct Campo { foco: FocusHandle, texto: SharedString, pista: SharedString, elegido: Range<usize>, al_reves: bool, marcado: Option<Range<usize>>, linea: Option<ShapedLine>, caja: Option<Bounds<Pixels>>, arrastra: bool }
+/// Se tocó Enter. Quien escucha lee el texto y decide si lo borra.
+pub struct Enviado;
+pub struct Campo { id: &'static str, maximo: usize, foco: FocusHandle, texto: SharedString, pista: SharedString, elegido: Range<usize>, al_reves: bool, marcado: Option<Range<usize>>, linea: Option<ShapedLine>, caja: Option<Bounds<Pixels>>, arrastra: bool }
 impl EventEmitter<Enviado> for Campo {}
 
 impl Campo {
-    pub fn nuevo(pista: &str, cx: &mut Context<Self>) -> Self { Self { foco: cx.focus_handle(), texto: "".into(), pista: pista.to_string().into(), elegido: 0..0, al_reves: false, marcado: None, linea: None, caja: None, arrastra: false } }
+    pub fn nuevo(id: &'static str, pista: &str, maximo: usize, cx: &mut Context<Self>) -> Self { Self { id, maximo, foco: cx.focus_handle().tab_stop(true), texto: "".into(), pista: pista.to_string().into(), elegido: 0..0, al_reves: false, marcado: None, linea: None, caja: None, arrastra: false } }
     pub fn pista(&mut self, p: &str) { self.pista = p.to_string().into(); }
-    pub fn enviar(&mut self, cx: &mut Context<Self>) {
-        let t = self.texto.trim().to_string();
-        if t.is_empty() || self.marcado.is_some() { return; }
-        (self.texto, self.elegido, self.al_reves) = ("".into(), 0..0, false);
-        cx.emit(Enviado(t)); cx.notify();
-    }
+    pub fn valor(&self) -> &str { self.texto.trim() }
+    /// Cambia el texto y deja el cursor al final.
+    pub fn poner(&mut self, t: &str) { self.texto = t.to_string().into(); (self.elegido, self.al_reves, self.marcado) = (t.len()..t.len(), false, None); }
     fn cursor(&self) -> usize { if self.al_reves { self.elegido.start } else { self.elegido.end } }
     fn ir(&mut self, i: usize, w: &Window, cx: &mut Context<Self>) { self.elegido = i..i; self.al_reves = false; w.notify_text_selection_changed(&self.foco); cx.notify(); }
     fn elegir(&mut self, i: usize, w: &Window, cx: &mut Context<Self>) {
@@ -54,7 +51,7 @@ impl Campo {
     fn a8(&self, r: &Range<usize>) -> Range<usize> { de_utf16(&self.texto, r.start)..de_utf16(&self.texto, r.end) }
     fn cambiar(&mut self, r16: Option<Range<usize>>, nuevo: &str) -> usize {
         let r = r16.as_ref().map(|r| self.a8(r)).or(self.marcado.clone()).unwrap_or(self.elegido.clone());
-        let libre = MAXIMO.saturating_sub(self.texto.chars().count() - self.texto[r.clone()].chars().count());
+        let libre = self.maximo.saturating_sub(self.texto.chars().count() - self.texto[r.clone()].chars().count());
         let nuevo: String = nuevo.chars().take(libre).collect();
         self.texto = format!("{}{nuevo}{}", &self.texto[..r.start], &self.texto[r.end..]).into();
         self.elegido = r.start + nuevo.len()..r.start + nuevo.len(); self.al_reves = false;
@@ -105,12 +102,13 @@ impl Render for Campo {
             let _ = l.paint(b.origin, w.line_height(), TextAlign::Left, None, w, cx);
             yo.update(cx, |c, _| { c.linea = (!vacio).then_some(l); c.caja = Some(b); });
         }).w_full().h(px(24.));
-        div().id("campo").debug_selector(|| "campo".into()).key_context("Campo").track_focus(&self.foco).cursor(CursorStyle::IBeam)
+        let id = self.id;
+        div().id(id).debug_selector(move || id.into()).key_context("Campo").track_focus(&self.foco).cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::borrar)).on_action(cx.listener(Self::borrar_adelante)).on_action(cx.listener(Self::izquierda)).on_action(cx.listener(Self::derecha)).on_action(cx.listener(Self::elegir_izquierda)).on_action(cx.listener(Self::elegir_derecha))
             .on_action(cx.listener(Self::todo)).on_action(cx.listener(Self::inicio)).on_action(cx.listener(Self::fin)).on_action(cx.listener(Self::pegar)).on_action(cx.listener(Self::copiar)).on_action(cx.listener(Self::cortar))
-            .on_action(cx.listener(|c, _: &Enviar, _, cx| c.enviar(cx))).on_action(|_: &Salir, w, cx| w.blur(cx))
+            .on_action(cx.listener(|c, _: &Enviar, _, cx| if c.marcado.is_none() { cx.emit(Enviado) })).on_action(|_: &Siguiente, w, cx| w.focus_next(cx)).on_action(|_: &Anterior, w, cx| w.focus_prev(cx))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::baja)).on_mouse_up(MouseButton::Left, cx.listener(Self::sube)).on_mouse_up_out(MouseButton::Left, cx.listener(Self::sube)).on_mouse_move(cx.listener(Self::mueve))
-            .flex_1().min_w_0().h(px(44.)).px(px(14.)).rounded(px(14.)).bg(rgba(0xffffffb8)).border_2().border_color(if con_foco { rgba(0x17151cff) } else { rgba(0x17151c1f) }).flex().items_center().overflow_hidden().line_height(px(24.))
+            .flex_1().min_w_0().h(px(44.)).px(px(14.)).rounded(px(14.)).bg(rgba(0xffffffb8)).border_2().border_color(if con_foco { rgba(0x17151cff) } else { rgba(0x17151c1f) }).flex().items_center().overflow_hidden().text_color(rgb(crate::piezas::TINTA)).line_height(px(24.))
             .child(linea)
     }
 }

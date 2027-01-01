@@ -17,8 +17,12 @@ cat > "$A/Contents/Info.plist" <<X
 <key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>0.1.0</string><key>CFBundleVersion</key><string>1</string>
 <key>CFBundleIconFile</key><string>icono</string><key>CFBundleDevelopmentRegion</key><string>es</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string><key>NSHighResolutionCapable</key><true/>
+<key>NSDocumentsFolderUsageDescription</key><string>Niwa lee ahí los archivos de finanzas que elegiste en su configuración.</string>
+<key>NSAppDataUsageDescription</key><string>Niwa lee las notas y los datos de salud que elegiste en su configuración, y guarda los tuyos en iCloud.</string>
 </dict></plist>
 X
-plutil -lint -s "$A/Contents/Info.plist"; codesign --force -s - "$A"
+plutil -lint -s "$A/Contents/Info.plist"; 
+# con un certificado de desarrollo, macOS recuerda los permisos de una versión a otra; sin él, la firma es local
+F="$(security find-identity -v -p codesigning | awk '/Apple Development/ {print $2; exit}')"; codesign --force -s "${F:--}" "$A"
 [ -e "$FIN" ] && mv "$FIN" "$HOME/.Trash/$N $(date +%H%M%S).app"
 mv "$A" "$FIN"; echo "Lista: $FIN"

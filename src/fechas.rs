@@ -48,6 +48,18 @@ pub fn cuando(s: &str, hoy: Dia) -> String {
         Some(n) => format!("en {n} días"),
     }
 }
+/// Entiende una fecha escrita a mano: `15/3`, `15/03/2027` o `15 de marzo`. Sin año, es la próxima.
+pub fn escrita(s: &str, hoy: Dia) -> Option<Dia> {
+    let s = s.trim().to_lowercase().replace(" de ", " ");
+    if s.len() == 10 && s.as_bytes()[4] == b'-' { return leer(&s); }
+    let p: Vec<&str> = s.split(|c: char| "/- .".contains(c)).filter(|x| !x.is_empty()).collect();
+    let (d, a) = (p.first()?.parse::<i64>().ok()?, match p.get(2) { Some(a) => Some(a.parse::<i64>().ok().filter(|a| (2000..2100).contains(a))?), None => None });
+    let m = p.get(1)?;
+    let m = m.parse::<i64>().ok().or_else(|| (m.chars().count() >= 3).then(|| MESES.iter().position(|x| x.starts_with(m))?.try_into().ok()).flatten().map(|m: i64| m + 1))?;
+    let de = |a| leer(&format!("{a:04}-{m:02}-{d:02}")).filter(|x| partes(*x) == (a, m, d));
+    if p.len() > 3 { return None; }
+    match a { Some(a) => de(a), None => { let a = partes(hoy).0; de(a).filter(|x| *x >= hoy).or_else(|| de(a + 1)) } }
+}
 /// De minutos desde la medianoche a `9:20 a. m.`
 pub fn hora(min: i64) -> String {
     let (h, m) = (min / 60, min % 60);
@@ -80,6 +92,12 @@ mod pruebas {
         let x = leer("2027-01-01").unwrap();
         assert_eq!(SEMANA[dia_semana(x)], "viernes");
         assert_eq!(iso(lunes_de(x)), "2026-12-28");
+    }
+    #[test]
+    fn fechas_escritas_a_mano() {
+        let h = leer("2027-03-10").unwrap();
+        for (s, f) in [("15/3", "2027-03-15"), ("1/3", "2028-03-01"), ("15/03/2029", "2029-03-15"), (" 7 de Abril ", "2027-04-07"), ("7 abr", "2027-04-07"), ("2027-05-01", "2027-05-01")] { assert_eq!(escrita(s, h).map(iso).as_deref(), Some(f), "{s}"); }
+        for s in ["", "31/2", "hola", "15", "15/13", "1/2/3", "15/3/2027/1", "5 m"] { assert_eq!(escrita(s, h), None, "{s}"); }
     }
     #[test]
     fn textos() {
