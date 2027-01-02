@@ -37,17 +37,21 @@ impl Dashboard {
         let mark = |t: Tone, s: String| div().px(px(6.)).py(px(1.)).rounded(px(6.)).bg(if t == Tone::Dark { rgb(0x4a465c) } else { rgb(t.color()) }).text_color(t.skin().text).text_size(px(11.5)).line_height(px(16.)).truncate().child(s);
         let days = (0..n).map(|i| {
             let k = one + i;
-            let mut v: Vec<(Tone, String)> = events.iter().filter(|c| c.date <= k && k <= c.until.unwrap_or(c.date)).map(|c| (c.tone, c.title.clone())).collect();
+            let mut v: Vec<(Tone, String)> = events.iter().filter(|c| !c.holiday && c.date <= k && k <= c.until.unwrap_or(c.date)).map(|c| (c.tone, c.title.clone())).collect();
             v.extend(d.tasks.iter().filter(|t| !t.done && date(t) == Some(k)).map(|t| (tone_of(&t.area), t.text.clone())));
             v.extend(d.classes(k).into_iter().map(|c| (c.tone, c.short_name.unwrap_or(c.title))));
-            let extra = v.len().saturating_sub(4);
+            // a holiday is part of the day itself, not one more thing to do
+            let holiday = events.iter().find(|c| c.holiday && c.date == k).map(|c| c.title.clone());
+            let (room, color) = if holiday.is_some() { (3, YELLOW) } else { (4, LIGHT) };
+            let extra = v.len().saturating_sub(room);
             let (on, name) = (self.open_day == Some(k), format!("day-{}", i + 1));
             div().id(SharedString::from(name.clone())).debug_selector(move || name).cursor_pointer().on_click(cx.listener(move |t, _, _, cx| { t.open_day = (!on).then_some(k); t.reveal_day(); cx.notify(); }))
                 .min_w_0().min_h(px(96.)).p(px(6.)).rounded(px(12.)).border_2().border_color(rgb(if on { YELLOW } else if k == h { LIGHT } else { BACKGROUND })).bg(rgb(if on { 0x2c2940 } else { BACKGROUND })).when(!on, |d| d.hover(|s| s.bg(rgb(0x1d1b29)))).flex().flex_col().gap(px(3.)).when(i == 0, |d| d.col_start((dates::weekday(k) as i16 + 6) % 7 + 1))
-                .child(div().text_size(px(14.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).child((i + 1).to_string())).children(v.into_iter().take(if extra > 0 { 3 } else { 4 }).map(|(t, s)| mark(t, s))).when(extra > 0, |d| d.child(div().text_size(px(11.5)).line_height(px(16.)).text_color(rgb(MUTED)).child(format!("{} más", extra + 1))))
+                .child(div().text_size(px(14.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(rgb(color)).child((i + 1).to_string())).children(holiday.map(|s| div().text_size(px(11.5)).line_height(px(16.)).text_color(rgba(0xf7d560b0)).truncate().child(s))).children(v.into_iter().take(if extra > 0 { room - 1 } else { room }).map(|(t, s)| mark(t, s))).when(extra > 0, |d| d.child(div().text_size(px(11.5)).line_height(px(16.)).text_color(rgb(MUTED)).child(format!("{} más", extra + 1))))
         });
         let top = self.month_top.clone();
-        let month = card(Tone::Card, 8).relative().child(canvas(move |b, _, _| top.set(b.top()), |_, _, _, _| {}).absolute().top_0().left_0().size(px(1.))).child(div().grid().grid_cols(7).gap(px(6.)).children(dates::MONDAY_FIRST.map(|s| div().text_center().text_size(px(13.)).text_color(rgb(MUTED)).child(s))).children(days));
+        let next = events.iter().find(|c| c.holiday && c.date >= h).map(|c| { let f = dates::iso(c.date); soft(Tone::Card, format!("Próximo festivo: {}, {} {}, {}", c.title, dates::WEEKDAYS[dates::weekday(c.date)], dates::short(&f), dates::when(&f, h))) });
+        let month = card(Tone::Card, 8).relative().child(canvas(move |b, _, _| top.set(b.top()), |_, _, _, _| {}).absolute().top_0().left_0().size(px(1.))).child(div().grid().grid_cols(7).gap(px(6.)).children(dates::MONDAY_FIRST.map(|s| div().text_center().text_size(px(13.)).text_color(rgb(MUTED)).child(s))).children(days)).children(next);
 
         let t = Tone::Card;
         let coming = events.iter().filter(|c| c.until.unwrap_or(c.date) >= h && !c.holiday).take(9).enumerate().map(|(i, c)| {
@@ -56,9 +60,7 @@ impl Dashboard {
             list_row(t, i == 0).child(div().flex_none().w(px(11.)).h(px(34.)).rounded(px(6.)).bg(rgb(c.tone.color()))).child(div().flex_1().min_w_0().child(c.title.clone()).child(soft(t, due))).children(c.value.map(|v| div().flex_none().child(millions(v))))
         });
         let coming = if let Some(k) = self.open_day { self.day_detail(k, cx) } else { card(t, 4).child(h2("Lo que viene")).child(div().flex().flex_col().children(coming)) };
-        let holiday: Vec<_> = events.iter().filter(|c| c.holiday && c.date >= h).collect();
-        let holiday = (!holiday.is_empty()).then(|| card(Tone::Yellow, 12).child(h2("Festivos de Colombia")).child(div().grid().grid_cols(4).gap(px(16.)).children(holiday.iter().map(|c| two(strong(dates::short(&dates::iso(c.date))), div().child(c.title.clone())).child(soft(Tone::Yellow, capitalize(dates::WEEKDAYS[dates::weekday(c.date)])))))));
-        div().child(head).children(self.source_notice(&["google"])).child(grid().child(day).child(month).child(coming).children(holiday)).into_any_element()
+        div().child(head).children(self.source_notice(&["google"])).child(grid().child(day).child(month).child(coming)).into_any_element()
     }
 
     /// Everything on one day: events, classes and tasks, including the ones already done.
