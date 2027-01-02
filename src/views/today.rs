@@ -76,7 +76,7 @@ impl Dashboard {
         let pending: Vec<_> = d.tasks.iter().filter(|t| !t.done && t.date.as_deref().and_then(dates::parse).is_some_and(|f| f <= k)).collect();
         let events: Vec<_> = d.events_on(k).into_iter().filter(|c| c.value.is_none()).collect();
         let total = pending.len() + events.len();
-        let mut rows: Vec<Div> = pending.iter().take(3).enumerate().map(|(i, t)| list_row(r, i == 0).child(self.checkbox(t, r, cx)).child(div().flex_1().truncate().child(t.text.clone()))).collect();
+        let mut rows: Vec<Div> = pending.iter().take(3).enumerate().map(|(i, t)| list_row(r, i == 0).child(self.checkbox(t, "c", r, cx)).child(div().flex_1().truncate().child(t.text.clone()))).collect();
         for c in events.iter().take(3 - rows.len()) { let p = rows.is_empty(); let h = if c.holiday { "Festivo".into() } else { c.time.clone() }; rows.push(list_row(r, p).child(div().flex_1().truncate().child(c.short_name.clone().unwrap_or(c.title.clone()))).when(!h.is_empty(), |d| d.child(pill(r, h)))); }
         if rows.is_empty() { rows.push(list_row(r, true).child("Todo al día")); }
         let day = card(r, 6).id("day").min_h(px(176.)).gap(px(4.)).child(row().child(h2("Tu día")).child(div().id("more").size(px(40.)).rounded_full().bg(rgb(INK)).text_color(rgb(0xffffff)).flex().items_center().justify_center().text_size(px(22.)).cursor_pointer().child("+").on_click(cx.listener(|t, _, w, cx| { t.view_for(When::Today, cx); t.go(Section::Calendar, w, cx); let f = t.field(Field::Task).focus_handle(cx); w.focus(&f, cx); }))))

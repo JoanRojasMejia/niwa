@@ -38,6 +38,10 @@ pub struct Dashboard {
     pub area: &'static str,
     pub month: String,
     pub cal: String,
+    /// The day opened in the calendar.
+    pub open_day: Option<Day>,
+    /// Where the month starts in the window, to bring the day's detail into view.
+    pub month_top: Rc<Cell<Pixels>>,
     fields: Vec<Entity<TextField>>,
     pub goal_area: &'static str,
     /// The investment being edited.
@@ -66,7 +70,7 @@ impl Dashboard {
             cx.background_executor().timer(Duration::from_secs(60)).await;
             if this.update(cx, |t, cx| { t.update_clock(cx); t.refresh(cx); }).is_err() { break; }
         }).detach();
-        let mut t = Self { source, section: options.section.unwrap_or(Section::Today), options, d: Data::default(), ready: false, notice: None, when: When::Today, area: "Personal", month: String::new(), cal: String::new(), fields, goal_area: "Personal", editing: None, bonsai, point: None, chart_bounds: Rc::default(), photos: HashMap::new(), scroll_handle: ScrollHandle::new(), queue: VecDeque::new(), saving: false, loading: false, stale: false };
+        let mut t = Self { source, section: options.section.unwrap_or(Section::Today), options, d: Data::default(), ready: false, notice: None, when: When::Today, area: "Personal", month: String::new(), cal: String::new(), open_day: None, month_top: Rc::default(), fields, goal_area: "Personal", editing: None, bonsai, point: None, chart_bounds: Rc::default(), photos: HashMap::new(), scroll_handle: ScrollHandle::new(), queue: VecDeque::new(), saving: false, loading: false, stale: false };
         t.refresh(cx);
         t
     }
@@ -220,9 +224,14 @@ impl Dashboard {
         (!v.is_empty()).then(|| div().px(px(4.)).pb(px(16.)).text_color(rgb(MUTED)).child(v.join(" ")))
     }
     pub fn go(&mut self, s: Section, w: &mut Window, cx: &mut Context<Self>) {
-        self.section = s; self.point = None; self.editing = None; self.scroll_handle.set_offset(point(px(0.), px(0.)));
+        self.section = s; self.point = None; self.editing = None; self.open_day = None; self.scroll_handle.set_offset(point(px(0.), px(0.)));
         self.bonsai.update(cx, |b, cx| b.set_visible(s == Section::Today, w, cx));
         w.blur(cx); cx.notify();
+    }
+    /// The detail sits beside the top of the month: in a short window that can be out of sight.
+    pub fn reveal_day(&self) {
+        let hidden = px(12.) - self.month_top.get();
+        if self.open_day.is_some() && hidden > px(0.) { let o = self.scroll_handle.offset(); self.scroll_handle.set_offset(point(o.x, (o.y + hidden).min(px(0.)))); }
     }
     pub fn view_for(&mut self, c: When, cx: &mut Context<Self>) {
         self.when = c;
@@ -233,15 +242,15 @@ impl Dashboard {
     pub fn day_label(&self, f: &str) -> String { let h = self.today_day(); match dates::parse(f) { Some(x) if x == h => "Hoy".into(), Some(x) if x == h - 1 => "Ayer".into(), _ => dates::short(f) } }
 
     /// A task's round checkbox.
-    pub fn checkbox(&self, t: &Task, tone: Tone, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub fn checkbox(&self, t: &Task, prefix: &str, tone: Tone, cx: &mut Context<Self>) -> Stateful<Div> {
         let (id, p, on) = (t.id.clone(), tone.skin(), t.done);
-        div().id(SharedString::from(format!("c-{id}"))).debug_selector(|| format!("c-{id}")).flex_none().size(px(24.)).rounded(px(8.)).border_2().border_color(p.text).cursor_pointer().flex().items_center().justify_center().when(on, |d| d.bg(p.text).child(icon("check", 16., p.background)))
+        div().id(SharedString::from(format!("{prefix}-{id}"))).debug_selector(|| format!("{prefix}-{id}")).flex_none().size(px(24.)).rounded(px(8.)).border_2().border_color(p.text).cursor_pointer().flex().items_center().justify_center().when(on, |d| d.bg(p.text).child(icon("check", 16., p.background)))
             .on_click(cx.listener(move |t, _, _, cx| { cx.stop_propagation(); t.change(Change::Toggle(id.clone()), cx) }))
     }
     pub fn task(&self, t: &Task, tone: Tone, first: bool, cx: &mut Context<Self>) -> Div {
         let h = self.today_day();
         let far = t.date.as_deref().filter(|f| dates::parse(f).is_some_and(|x| x != h && x != h + 1));
-        list_row(tone, first).child(self.checkbox(t, tone, cx))
+        list_row(tone, first).child(self.checkbox(t, "c", tone, cx))
             .child(div().flex_1().min_w_0().child(div().when(t.done, |d| d.line_through().opacity(0.6)).child(t.text.clone())).children(far.map(|f| soft(tone, format!("{}, {}", dates::short(f), dates::when(f, h)))))).child(pill(tone, t.area.clone()).self_center()).child(self.remove_button(format!("x-{}", t.id), tone, Change::RemoveTask(t.id.clone()), cx))
     }
     pub fn remove_button(&self, id: String, tone: Tone, c: Change, cx: &mut Context<Self>) -> Stateful<Div> { close_button(id, tone).on_click(cx.listener(move |t, _, _, cx| { cx.stop_propagation(); t.change(c.clone(), cx) })) }
@@ -320,6 +329,33 @@ mod tests {
         assert_eq!(t.read_with(cx, |t, _| t.d.tasks.len()), n);
         tap(cx, Box::leak(format!("c-{}", new.id).into_boxed_str()));
         assert!(t.read_with(cx, |t, _| t.d.tasks.iter().any(|x| x.id == new.id && x.done)));
+    }
+    #[gpui::test]
+    fn a_day_opens_its_detail_and_closes(cx: &mut TestAppContext) {
+        let (t, cx) = open_app(cx);
+        tap(cx, "calendar");
+        let task = t.update(cx, |t, cx| {
+            let day = dates::parse("2027-01-20").unwrap();
+            t.cal = "2027-01".into();
+            t.d.tasks.push(Task { id: "detail".into(), text: "Recoger la ropa".into(), area: "Personal".into(), date: Some(dates::iso(day)), ..Default::default() });
+            cx.notify();
+            day
+        });
+        cx.run_until_parked();
+        let open = |t: &Entity<Dashboard>, cx: &mut VisualTestContext| t.read_with(cx, |t, _| t.open_day);
+        assert!(cx.debug_bounds("day-detail").is_none());
+        tap(cx, "day-20"); assert_eq!(open(&t, cx), Some(task)); assert!(cx.debug_bounds("day-detail").is_some());
+        tap(cx, "detail-detail"); assert!(t.read_with(cx, |t, _| t.d.tasks.iter().any(|x| x.id == "detail" && x.done)));
+        tap(cx, "day-21"); assert_eq!(open(&t, cx), Some(task + 1));
+        tap(cx, "day-21"); assert_eq!(open(&t, cx), None);
+        tap(cx, "day-20"); tap(cx, "close-day"); assert_eq!(open(&t, cx), None);
+        tap(cx, "day-20"); tap(cx, "next"); assert_eq!(open(&t, cx), None);
+        cx.simulate_resize(size(px(1000.), px(600.))); cx.run_until_parked();
+        t.update(cx, |t, cx| { t.scroll_handle.set_offset(point(px(0.), px(-700.))); cx.notify(); }); cx.run_until_parked();
+        assert!(t.read_with(cx, |t, _| t.month_top.get() < px(0.)));
+        tap(cx, "day-28"); assert!(cx.debug_bounds("day-detail").unwrap().top() >= px(11.)); tap(cx, "close-day");
+        cx.simulate_resize(size(px(1360.), px(2400.))); cx.run_until_parked();
+        for n in ["1", "28"] { tap(cx, Box::leak(format!("day-{n}").into_boxed_str())); assert!(open(&t, cx).is_some()); }
     }
     #[gpui::test]
     fn goal_progress_stops_at_one_hundred(cx: &mut TestAppContext) {

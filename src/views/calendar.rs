@@ -1,12 +1,12 @@
-//! Calendar: today, tomorrow and later, the whole month and what is coming.
-use crate::{data::{*, Task}, dates, widgets::*, dashboard::*, format::*};
+//! Calendar: today, tomorrow and later, the whole month, and what is coming or the day you open.
+use crate::{data::{*, Task}, dates::{self, Day}, widgets::*, dashboard::*, format::*};
 use gpui::{prelude::*, *};
 
 impl Dashboard {
     pub fn calendar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (d, h, r) = (self.d.clone(), self.today_day(), Tone::Pink);
         let (a, m) = { let (a, m, _) = dates::parse(&format!("{}-01", self.cal)).map_or((2027, 1, 1), dates::parts); (a, m) };
-        let arrow = |id: &'static str, s: &'static str, n: i64, cx: &mut Context<Self>| button(id, Tone::Card, s).on_click(cx.listener(move |t, _, _, cx| { t.cal = dates::shift_month(&t.cal, n); cx.notify(); }));
+        let arrow = |id: &'static str, s: &'static str, n: i64, cx: &mut Context<Self>| button(id, Tone::Card, s).on_click(cx.listener(move |t, _, _, cx| { t.cal = dates::shift_month(&t.cal, n); t.open_day = None; cx.notify(); }));
         let head = header(format!("{} {a}", capitalize(dates::MONTHS[m as usize - 1]))).child(div().flex().gap(px(12.)).child(arrow("previous", "←", -1, cx)).child(arrow("next", "→", 1, cx)));
 
         // the selected day
@@ -41,10 +41,13 @@ impl Dashboard {
             v.extend(d.tasks.iter().filter(|t| !t.done && date(t) == Some(k)).map(|t| (tone_of(&t.area), t.text.clone())));
             v.extend(d.classes(k).into_iter().map(|c| (c.tone, c.short_name.unwrap_or(c.title))));
             let extra = v.len().saturating_sub(4);
-            div().min_w_0().min_h(px(96.)).p(px(6.)).rounded(px(12.)).bg(rgb(BACKGROUND)).flex().flex_col().gap(px(3.)).when(k == h, |d| d.border_2().border_color(rgb(LIGHT))).when(i == 0, |d| d.col_start((dates::weekday(k) as i16 + 6) % 7 + 1))
+            let (on, name) = (self.open_day == Some(k), format!("day-{}", i + 1));
+            div().id(SharedString::from(name.clone())).debug_selector(move || name).cursor_pointer().on_click(cx.listener(move |t, _, _, cx| { t.open_day = (!on).then_some(k); t.reveal_day(); cx.notify(); }))
+                .min_w_0().min_h(px(96.)).p(px(6.)).rounded(px(12.)).border_2().border_color(rgb(if on { YELLOW } else if k == h { LIGHT } else { BACKGROUND })).bg(rgb(if on { 0x2c2940 } else { BACKGROUND })).when(!on, |d| d.hover(|s| s.bg(rgb(0x1d1b29)))).flex().flex_col().gap(px(3.)).when(i == 0, |d| d.col_start((dates::weekday(k) as i16 + 6) % 7 + 1))
                 .child(div().text_size(px(14.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).child((i + 1).to_string())).children(v.into_iter().take(if extra > 0 { 3 } else { 4 }).map(|(t, s)| mark(t, s))).when(extra > 0, |d| d.child(div().text_size(px(11.5)).line_height(px(16.)).text_color(rgb(MUTED)).child(format!("{} más", extra + 1))))
         });
-        let month = card(Tone::Card, 8).child(div().grid().grid_cols(7).gap(px(6.)).children(dates::MONDAY_FIRST.map(|s| div().text_center().text_size(px(13.)).text_color(rgb(MUTED)).child(s))).children(days));
+        let top = self.month_top.clone();
+        let month = card(Tone::Card, 8).relative().child(canvas(move |b, _, _| top.set(b.top()), |_, _, _, _| {}).absolute().top_0().left_0().size(px(1.))).child(div().grid().grid_cols(7).gap(px(6.)).children(dates::MONDAY_FIRST.map(|s| div().text_center().text_size(px(13.)).text_color(rgb(MUTED)).child(s))).children(days));
 
         let t = Tone::Card;
         let coming = events.iter().filter(|c| c.until.unwrap_or(c.date) >= h && !c.holiday).take(9).enumerate().map(|(i, c)| {
@@ -52,9 +55,31 @@ impl Dashboard {
             let due = match c.until { Some(z) => format!("Del {} al {}", dates::short(&f), dates::short(&dates::iso(z))), None => [dates::short(&f), dates::when(&f, h), c.time.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ") };
             list_row(t, i == 0).child(div().flex_none().w(px(11.)).h(px(34.)).rounded(px(6.)).bg(rgb(c.tone.color()))).child(div().flex_1().min_w_0().child(c.title.clone()).child(soft(t, due))).children(c.value.map(|v| div().flex_none().child(millions(v))))
         });
-        let coming = card(t, 4).child(h2("Lo que viene")).child(div().flex().flex_col().children(coming));
+        let coming = if let Some(k) = self.open_day { self.day_detail(k, cx) } else { card(t, 4).child(h2("Lo que viene")).child(div().flex().flex_col().children(coming)) };
         let holiday: Vec<_> = events.iter().filter(|c| c.holiday && c.date >= h).collect();
         let holiday = (!holiday.is_empty()).then(|| card(Tone::Yellow, 12).child(h2("Festivos de Colombia")).child(div().grid().grid_cols(4).gap(px(16.)).children(holiday.iter().map(|c| two(strong(dates::short(&dates::iso(c.date))), div().child(c.title.clone())).child(soft(Tone::Yellow, capitalize(dates::WEEKDAYS[dates::weekday(c.date)])))))));
         div().child(head).children(self.source_notice(&["google"])).child(grid().child(day).child(month).child(coming).children(holiday)).into_any_element()
+    }
+
+    /// Everything on one day: events, classes and tasks, including the ones already done.
+    fn day_detail(&self, k: Day, cx: &mut Context<Self>) -> Div {
+        let (t, h, f) = (Tone::Card, self.today_day(), dates::iso(k));
+        let dot = |c: Tone| div().flex_none().w(px(11.)).h(px(34.)).rounded(px(6.)).bg(rgb(if c == Tone::Dark { 0x6a6580 } else { c.color() }));
+        let mut rows: Vec<Div> = vec![];
+        for c in self.d.events_on(k) {
+            let time = match c.until { Some(z) => format!("Del {} al {}", dates::short(&dates::iso(c.date)), dates::short(&dates::iso(z))), None if c.holiday => "Festivo".into(), None if c.time.is_empty() => String::new(), None => c.time.clone() };
+            let more = [time, c.place.clone().unwrap_or_default()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");
+            rows.push(list_row(t, rows.is_empty()).child(dot(c.tone)).child(div().flex_1().min_w_0().child(c.title.clone()).when(!more.is_empty(), |d| d.child(soft(t, more)))).children(c.value.map(|v| div().flex_none().child(millions(v)))));
+        }
+        let mut tasks: Vec<&Task> = self.d.tasks.iter().filter(|x| x.date.as_deref() == Some(f.as_str())).collect();
+        tasks.sort_by_key(|x| x.done);
+        for x in tasks {
+            rows.push(list_row(t, rows.is_empty()).child(self.checkbox(x, "detail", t, cx)).child(div().flex_1().min_w_0().child(div().when(x.done, |d| d.line_through().opacity(0.6)).child(x.text.clone())).child(soft(t, x.area.clone()))));
+        }
+        if rows.is_empty() { rows.push(list_row(t, true).child(soft(t, "No tienes nada ese día."))); }
+        let close = close_button("close-day", t).on_click(cx.listener(|t, _, _, cx| { t.open_day = None; cx.notify(); }));
+        card(t, 4).debug_selector(|| "day-detail".into())
+            .child(row().items_start().child(two(h2(format!("{} {}", capitalize(dates::WEEKDAYS[dates::weekday(k)]), dates::short(&f))), soft(t, capitalize(&dates::when(&f, h))))).child(close))
+            .child(div().flex().flex_col().children(rows))
     }
 }
