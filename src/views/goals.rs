@@ -33,8 +33,7 @@ impl Dashboard {
             let t = [Tone::Blue, Tone::Yellow, Tone::Pink, Tone::Green][i % 4];
             let due = p.arrives.as_deref().map_or("La tienda aún no la da".into(), |f| format!("{} {}", if dates::parse(f).is_some_and(|x| x < h) { "Debía llegar" } else { "Llega a más tardar" }, dates::when(f, h)));
             let steps = div().flex().gap(px(6.)).children(STEPS.iter().enumerate().map(|(n, s)| div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).child(div().h(px(8.)).rounded_full().bg(if n <= p.status { rgb(INK) } else { rgba(0x17151c2b) })).child(div().text_size(px(13.)).line_height(px(18.)).truncate().when(n == p.status, |d| d.font_weight(FontWeight::SEMIBOLD)).child(*s))));
-            let url = (p.store == "AliExpress" && !p.order_id.is_empty() && p.order_id.bytes().all(|b| b.is_ascii_digit())).then(|| format!("https://www.aliexpress.com/p/order/detail.html?orderId={}", p.order_id));
-            card(t, 6).child(h2(p.text.clone())).child(two(big(p.arrives.as_deref().map_or("Sin fecha".into(), dates::short)), soft(t, due))).child(steps).children(url.map(|u| div().mt_auto().flex().child(button(("ali", i), t, "Ver en AliExpress").on_click(cx.listener(move |_, _, _, cx| cx.open_url(&u))))))
+            card(t, 6).child(h2(p.text.clone())).child(two(big(p.arrives.as_deref().map_or("Sin fecha".into(), dates::short)), soft(t, due))).child(steps).children(p.url().map(|u| div().mt_auto().flex().child(button(("store", i), t, format!("Ver en {}", p.store)).on_click(cx.listener(move |_, _, _, cx| cx.open_url(&u))))))
         }).collect();
         let v = Tone::Green;
         let already: Vec<_> = d.packages.iter().filter(|p| p.status == 3).enumerate().map(|(i, p)| list_row(v, i == 0).child(div().flex_1().child(p.text.clone())).children(p.moved_at.as_deref().map(|f| pill(v, dates::short(f))))).collect();

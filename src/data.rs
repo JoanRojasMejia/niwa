@@ -277,6 +277,17 @@ type SaveRequest = (&'static str, Value);
 
 pub fn tone_of(area: &str) -> Tone { match area { "Trabajo" => Tone::Blue, "Universidad" => Tone::Green, "Salud" => Tone::Pink, "Dinero" => Tone::Yellow, "Moto" => Tone::Dark, _ => Tone::Lilac } }
 
+impl Package {
+    /// The page of the order in its store. Bershka has no address per order, so it opens the list.
+    pub fn url(&self) -> Option<String> {
+        match self.store.as_str() {
+            "AliExpress" if !self.order_id.is_empty() && self.order_id.bytes().all(|b| b.is_ascii_digit()) => Some(format!("https://www.aliexpress.com/p/order/detail.html?orderId={}", self.order_id)),
+            "Bershka" => Some("https://www.bershka.com/co/user-orders.html".into()),
+            _ => None,
+        }
+    }
+}
+
 impl Data {
     pub fn day(&self) -> Day { dates::parse(&self.today).unwrap_or(0) }
     /// From 0 to 1, how much of 2027 has gone by.
@@ -473,6 +484,18 @@ fn parse_response(r: &[u8]) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packages_link_to_their_store_and_show_in_the_calendar() {
+        let p = |store: &str, order: &str, status| Package { text: "Camiseta".into(), store: store.into(), order_id: order.into(), status, arrives: Some("2027-01-20".into()), ..Default::default() };
+        assert_eq!(p("AliExpress", "82", 0).url().unwrap(), "https://www.aliexpress.com/p/order/detail.html?orderId=82");
+        assert_eq!(p("AliExpress", "8&x=1", 0).url(), None);
+        assert!(p("Bershka", "40", 0).url().unwrap().starts_with("https://www.bershka.com/co/"));
+        assert_eq!(p("Otra", "1", 0).url(), None);
+        let d = Data { packages: vec![p("Bershka", "40", 0), p("Bershka", "41", 3)], ..Default::default() };
+        let v: Vec<_> = d.events().into_iter().filter(|e| e.title == "Llega: Camiseta").collect();
+        assert_eq!((v.len(), v[0].date), (1, dates::parse("2027-01-20").unwrap()));
+    }
 
     /// The same changes through both paths, each with its own copy: `NIWA_COPY=<config.json> NIWA_NEIGHBOR=4328 cargo test -- --ignored`.
     #[test]
